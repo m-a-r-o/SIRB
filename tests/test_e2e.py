@@ -186,7 +186,7 @@ async def test_drones_fly_the_planned_lanes():
                 on_lane[c.sysid] += seg in lanes
             await asyncio.sleep(0.02)
         assert L.status == "done"
-        assert all(w < 1.0 for w in worst.values()), worst          # exact path in the fake sim
+        assert all(w < 2.0 for w in worst.values()), worst          # fake sim turns within 1.5 m of a waypoint
         assert all(n > 10 for n in on_lane.values()), on_lane        # every drone spent time on its lanes
         for c in copters:                                            # and landed back at home
             assert not c.armed and math.hypot(c.x, c.y) < 2
