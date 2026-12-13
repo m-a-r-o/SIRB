@@ -97,16 +97,19 @@
       </div>
 
       <div class="f"><span>Area</span>
+        <div id="shapeList"></div>
         <div class="row">
           <button id="drawArea" class="sm">Draw area</button>
           <button id="drawNofly" class="sm">Add no-fly zone</button>
-          <button id="clearDraw" class="sm">Clear</button>
+          <button id="clearDraw" class="sm ghost">Clear all</button>
         </div>
         <p class="hint" id="drawInfo">Nothing drawn.</p>
       </div>
 
       <button id="makePlan" class="primary wide">Generate preview</button>
+      <label class="inl hint"><input type="checkbox" id="autoPrev" checked> Update the preview as I edit</label>
       <p id="planMsg" class="hint"></p>
+      <div id="previewBox" hidden></div>
     </div>
 
     <div id="tab-swarm" class="tabbody" hidden>

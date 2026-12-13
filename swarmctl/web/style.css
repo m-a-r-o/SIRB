@@ -203,3 +203,29 @@ dialog.wide { width: min(640px, 94vw); max-width: 640px; }
 #flyMode { width: 130px; }
 .picks label { white-space: nowrap; }
 .fmtable td:first-child { white-space: nowrap; }
+
+/* ---------------------------------------------------------------- planning + drag-to-move */
+#shapeList .shape { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+#shapeList .shape:last-child { border-bottom: 0; margin-bottom: 6px; }
+#shapeList .sw { width: 14px; height: 10px; border: 2px solid var(--map-area); flex: none; }
+#shapeList .sw.nofly { border-color: var(--map-nofly); background: color-mix(in srgb, var(--map-nofly) 30%, transparent); }
+.vtx { background: #fff; border: 2px solid #111; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255,255,255,.6); cursor: move; }
+.vtx.mid { background: rgba(255,255,255,.55); border-width: 1px; border-radius: 50%; transform: scale(.8); cursor: copy; }
+.lane-arrow, .wp-pin { pointer-events: none; }
+.wp-pin span { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #000;
+  font: 700 11px/1 system-ui, sans-serif; border: 1.5px solid #000; }
+#previewBox { margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 10px; background: var(--panel2); }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
+.stats div, .hud div { display: flex; flex-direction: column; align-items: flex-start; }
+.stats b { font-size: 15px; }
+.stats span, .hud span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .3px; }
+.hud { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.hud b { font: 600 18px/1.1 ui-monospace, "SF Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+.hud b small { font-size: 11px; }
+.hud .low b { color: var(--danger); }
+.movehint { margin: 4px 0 6px; }
+.drone-icon.movable { cursor: grab; filter: drop-shadow(0 0 4px var(--accent)); }
+.drone-icon.movable:active { cursor: grabbing; }
+.mvwrap .leaflet-popup-content-wrapper { background: var(--panel); color: var(--ink); border-radius: 6px; }
+.mvwrap .leaflet-popup-tip { background: var(--panel); }
+.mvpop { display: flex; flex-direction: column; gap: 6px; min-width: 200px; font: 14px/1.4 system-ui, sans-serif; }

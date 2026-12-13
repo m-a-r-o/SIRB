@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from swarmctl.core import Core
-from swarmctl.geo import offset_ll
+from swarmctl.geo import nearest_on_path, offset_ll
 from swarmctl.missions import load_plugins
 from swarmctl.safety import Safety
 from swarmctl.tasks import TaskEngine
@@ -91,6 +91,66 @@ async def test_sitl_mission_pause_resume_rtl():
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_sitl_survey_follows_planned_path():
+    """Real firmware flies the whole survey at 5 m/s: on its lanes, to and from the area, and home."""
+    from tests.test_e2e import lane_segments
+    load_plugins()
+    work = tempfile.mkdtemp()
+    sitl = subprocess.Popen([sys.executable, str(Path(__file__).parent.parent / "tools/sitl_fleet.py"),
+                             "--ardupilot", AP, "--count", str(N), "--speedup", "2",
+                             "--gcs", f"127.0.0.1:{PORT}", "--workdir", work])
+    core = Core(tempfile.mkdtemp())
+    core.add_udp(PORT, "127.0.0.1", name="WiFi")
+    safety = Safety(core)
+    tasks = TaskEngine(core, safety)
+    await core.start()
+    await tasks.start()
+    try:
+        ids = list(range(1, N + 1))
+        assert await wait_for(lambda: len(core.vehicles) == N, 30), "SITL drones did not appear"
+        assert await wait_for(lambda: all(v.home and v.gps_fix >= 3 and v.prearm_ok for v in core.vehicles.values()), 120)
+        area = [offset_ll(*HOME, n, e) for n, e in [(30, -50), (30, 90), (110, 90), (110, -50)]]
+        L = tasks.plan(kind="split", mission_type="Grid survey",
+                       params={"altitude": 15, "speed": 5, "lane_spacing": 15}, area=area, nofly=[], drones=ids)
+        res = await tasks.upload(L.id)
+        assert all(r == "ok" for r in res.values()), res
+        paths = {s: lane_segments(L, s, core.vehicles[s].home) for s in ids}
+        for s in ids:                                   # position at 10 Hz for an accurate track
+            await core.set_rate(s, 33, 10)
+        await tasks.launch(L.id, stagger_s=2)
+        worst, lane_worst, lane_n = {s: 0.0 for s in ids}, {s: 0.0 for s in ids}, {s: 0 for s in ids}
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 400
+        while L.status != "done" and loop.time() < end:
+            for s in ids:
+                v = core.vehicles[s]
+                if not v.armed or v.alt < 2 or v.lat is None or v.mode != AUTO:
+                    continue
+                path, lanes = paths[s]
+                d, seg, t = nearest_on_path(path, v.lat, v.lon)
+                worst[s] = max(worst[s], d)
+                if seg in lanes and 0.1 < t < 0.9:     # the straight part of a lane
+                    lane_worst[s] = max(lane_worst[s], d)
+                    lane_n[s] += 1
+            await asyncio.sleep(0.1)
+        print("worst off-path (m)", {s: round(w, 2) for s, w in worst.items()},
+              "worst on lanes (m)", {s: round(w, 2) for s, w in lane_worst.items()}, "lane samples", lane_n)
+        assert L.status == "done", {s: (core.vehicles[s].task_state, core.vehicles[s].mode_name) for s in ids}
+        assert all(n > 20 for n in lane_n.values()), lane_n
+        assert all(w < 2.0 for w in lane_worst.values()), lane_worst
+        assert all(w < 8.0 for w in worst.values()), worst      # ArduCopter rounds corners a little
+        for s in ids:
+            p = tasks.progress(L, s)
+            assert p["lanes_done"] == p["lanes"] > 0, p
+            v = core.vehicles[s]
+            assert not v.armed and nearest_on_path([v.home, v.home], v.lat, v.lon)[0] < 3
+    finally:
+        sitl.terminate()
+        sitl.wait(10)
+        await core.stop()
+
+
 @pytest.mark.parametrize("kind", ["Formation (ground-driven)", "Follow (onboard FOLLOW mode)"])
 async def test_sitl_leader_follower(kind):
     """Take off with the swarm buttons, fly the leader with Fly here, followers hold their slots."""

@@ -15,7 +15,7 @@ from swarmctl.vehicle import FOLLOW, GUIDED, LAND, LOITER
 
 STABILIZE = 0
 
-from test_e2e import HOME, free_port, start_fleet, wait_for
+from tests.test_e2e import HOME, free_port, start_fleet, wait_for
 
 FORMATION = "Formation (ground-driven)"
 ONBOARD = "Follow (onboard FOLLOW mode)"
@@ -118,5 +118,38 @@ async def test_onboard_follow():
         await beh.stop(run.id)
         assert 1 not in core.relays
         assert await wait_for(lambda: all(core.vehicles[s].mode == LOITER for s in (2, 3)), 5)
+    finally:
+        await teardown(core, task)
+
+
+@pytest.mark.asyncio
+async def test_drag_relocate_one_drone():
+    """Dragging a drone on the map: it flies there in GUIDED and goes back to LOITER; the rules hold."""
+    core, safety, beh, flight, copters, task = await setup(2)
+    try:
+        with pytest.raises(ValueError, match="on the ground"):
+            await flight.relocate(1, *offset_ll(*HOME, 10, 10), 10)
+        await fly_up(core, flight)
+        await flight.set_mode({"type": "fleet"}, "LOITER")
+        assert await wait_for(lambda: all(v.mode == LOITER for v in core.vehicles.values()), 3)
+        tgt = offset_ll(core.vehicles[1].lat, core.vehicles[1].lon, 30, -20)
+        r = await flight.relocate(1, *tgt, 14)
+        assert r["back_to"] == "LOITER" and 30 < r["distance_m"] < 40
+        assert core.vehicles[1].mode == GUIDED and "1" in flight.moves_status()
+        assert await wait_for(lambda: core.vehicles[1].mode == LOITER and not flight.moves, 30)
+        v = core.vehicles[1]
+        assert distance_m(v.lat, v.lon, *tgt) < 1.6 and abs(v.alt - 14) < 1.0
+        assert core.vehicles[2].mode == LOITER                     # the other drone was not touched
+        # a pilot flip during the move cancels it, and swarmctl does not fight back
+        await flight.relocate(2, *offset_ll(core.vehicles[2].lat, core.vehicles[2].lon, 80, 0), None)
+        await asyncio.sleep(0.5)
+        copters[1].set_mode(STABILIZE)
+        assert await wait_for(lambda: not flight.moves, 3)
+        await asyncio.sleep(1.0)
+        assert copters[1].mode == STABILIZE
+        with pytest.raises(ValueError, match="STABILIZE"):
+            await flight.relocate(2, *tgt, 10)
+        with pytest.raises(ValueError, match="2 km"):
+            await flight.relocate(1, *offset_ll(*HOME, 3000, 0), 10)
     finally:
         await teardown(core, task)

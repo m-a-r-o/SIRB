@@ -11,9 +11,10 @@ buttons, made safer:
 from __future__ import annotations
 
 import asyncio
+import time
 
-from .geo import LocalFrame
-from .vehicle import GUIDED, MODE_IDS, MODES
+from .geo import LocalFrame, distance_m
+from .vehicle import AUTO, GUIDED, LAND, LOITER, MODE_IDS, MODES, RTL
 
 MAX_TAKEOFF_ALT = 120.0
 
@@ -21,6 +22,7 @@ MAX_TAKEOFF_ALT = 120.0
 class Flight:
     def __init__(self, core, behaviors):
         self.core, self.behaviors = core, behaviors
+        self.moves: dict[int, dict] = {}     # sysid -> relocation in progress (for the map)
 
     def _busy(self, v) -> str:
         if v.paused:
@@ -137,6 +139,65 @@ class Flight:
         self.core.event("info", f"FLY HERE: {sum(res.values())}/{len(ids)} on their way" +
                         (f", {len(skipped)} skipped" if skipped else ""))
         return {"result": res, "skipped": skipped}
+
+    # ------------------------------------------------------------------ relocate (drag on the map)
+    async def relocate(self, sysid: int, lat: float, lon: float, alt: float | None = None) -> dict:
+        """Move one flying drone to a point. A drone holding in LOITER (or paused) flies there in
+        GUIDED and goes back to LOITER on arrival; a drone already in GUIDED just gets a new target."""
+        c = self.core
+        v = c.vehicles.get(sysid)
+        if v is None or not v.connected:
+            raise ValueError("Drone has no link")
+        if not v.airborne:
+            raise ValueError(f"{v.name or 'Drone %d' % sysid} is on the ground: take off first")
+        if v.lat is None:
+            raise ValueError("Drone has no position")
+        if v.mode == AUTO:
+            raise ValueError("Drone is flying its mission: Pause it first, then drag it")
+        if v.mode_name not in ("LOITER", "GUIDED", "BRAKE", "POSHOLD"):
+            raise ValueError(f"Drone is in {v.mode_name}: it can be moved from LOITER, GUIDED, BRAKE or POSHOLD")
+        r = self.behaviors.run_of(sysid)
+        if r and sysid != r.leader_id:
+            raise ValueError(f"Drone is following in {r.behavior.name}: move the leader instead")
+        dist = distance_m(v.lat, v.lon, lat, lon)
+        if dist > 2000:
+            raise ValueError(f"That is {dist / 1000:.1f} km away: relocations are limited to 2 km")
+        alt = float(alt) if alt not in (None, "") else max(v.alt, 2.0)
+        if not 2 <= alt <= 120:
+            raise ValueError("Altitude must be 2–120 m")
+        back = v.mode if v.mode != GUIDED else None      # mode to return to on arrival
+        if back is not None and not await c.set_mode(sysid, GUIDED):
+            raise ValueError("Drone would not enter GUIDED")
+        c.goto(sysid, lat, lon, alt)
+        mv = {"lat": lat, "lon": lon, "alt": alt, "back": MODES.get(back) if back is not None else None,
+              "started": time.monotonic(), "id": object()}
+        self.moves[sysid] = mv
+        c.event("info", f"Moving {dist:.0f} m to the dragged point at {alt:g} m" +
+                (f", then back to {MODES.get(back)}" if back is not None else ""), sysid)
+        asyncio.ensure_future(self._watch_move(sysid, mv, back))
+        return {"distance_m": round(dist), "back_to": mv["back"]}
+
+    async def _watch_move(self, sysid, mv, back):
+        c = self.core
+        v = c.vehicles[sysid]
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            if self.moves.get(sysid) is not mv:          # replaced by a newer drag
+                return
+            if v.mode != GUIDED or not v.armed:          # pilot, failsafe, pause or RTL took over
+                break
+            if v.lat is not None and distance_m(v.lat, v.lon, mv["lat"], mv["lon"]) < 1.5 and \
+                    abs(v.alt - mv["alt"]) < 1.0 and v.groundspeed < 0.6:
+                if back is not None:
+                    await c.set_mode(sysid, back)
+                c.event("info", "Arrived" + (f", holding in {MODES.get(back)}" if back is not None else ""), sysid)
+                break
+        if self.moves.get(sysid) is mv:
+            del self.moves[sysid]
+
+    def moves_status(self) -> dict:
+        return {str(s): {k: m[k] for k in ("lat", "lon", "alt", "back")} for s, m in self.moves.items()}
 
 
 __all__ = ["Flight", "MODES"]

@@ -41,3 +41,21 @@ def offset_ll(lat: float, lon: float, north: float, east: float) -> tuple[float,
 def bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     x, y = LocalFrame(lat1, lon1).to_xy(lat2, lon2)
     return (math.degrees(math.atan2(x, y)) + 360.0) % 360.0
+
+
+def nearest_on_path(path, lat: float, lon: float) -> tuple[float, int, float]:
+    """Horizontal distance (m) from a point to a polyline of (lat, lon, ...) points, with the
+    index of the nearest segment and how far along it (0..1) the nearest point is.
+    Used to check how closely a drone follows its planned path."""
+    f = LocalFrame(lat, lon)
+    best = (math.inf, -1, 0.0)
+    pts = [f.to_xy(p[0], p[1]) for p in path]
+    for i in range(len(pts) - 1):
+        (ax, ay), (bx, by) = pts[i], pts[i + 1]
+        dx, dy = bx - ax, by - ay
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, -(ax * dx + ay * dy) / L2))
+        d = math.hypot(ax + t * dx, ay + t * dy)
+        if d < best[0]:
+            best = (d, i, t)
+    return best

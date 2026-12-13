@@ -7,7 +7,7 @@ class GridSurvey(MissionType):
     description = "Parallel lanes across the area, for mapping and multispectral imaging."
 
     altitude = Param(float, 40.0, unit="m", min=5, max=120, help="Survey height above launch")
-    speed = Param(float, 8.0, unit="m/s", min=1, max=20)
+    speed = Param(float, 5.0, unit="m/s", min=1, max=15, help="2–5 m/s flies the lanes most accurately")
     lane_spacing = Param(float, 20.0, unit="m", min=2, help="Distance between lanes (set from camera footprint and overlap)")
     trigger_distance = Param(float, 0.0, unit="m", min=0, help="Camera trigger distance, 0 = camera off")
     heading = Param(float, None, unit="°", help="Lane direction, blank = along the longest edge")

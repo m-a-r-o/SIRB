@@ -43,10 +43,21 @@ Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim
 
 ## Planning and flying
 
-1. **New plan** → *Split an area*. Tick drones, click **Draw area**, click points on the map, click **Finish**. Optionally add no-fly zones, then click **Generate preview**.
-2. **Plans** → review each drone's cell, lanes and estimated time → **Upload**. Every mission is read back and compared before the plan is marked uploaded.
-3. **Launch**. Drones take off 4 s apart, each climbing to its own transit altitude.
-4. **Pause** (or the spacebar) puts every drone in scope into LOITER. **Resume…** shows which drones are ready and returns them to their previous mode.
+1. **New plan** → *Split an area*. Tick drones and click **Draw area**, then click the corners on the map. Close the shape by clicking the first corner, pressing **Finish** or pressing Enter. **Add no-fly zone** works the same way.
+   * Nothing is lost when you switch tools or tabs. A shape with 3 or more corners is kept, and the draft is saved in the browser, so it survives a restart too.
+   * Every finished shape can be edited. Drag a corner to move it, drag the small round handle in the middle of an edge to add a corner, and double-click a corner to delete it. The list under **Area** shows each shape's size, with Zoom and Delete.
+2. **Generate preview** draws each drone's cell and its path. The solid lines are survey lanes, with arrows for the direction of flight. **S** marks where each drone starts surveying. Dashed lines are the flights to and from the area. The panel shows area, lanes, path length and time per drone. While *Update the preview as I edit* is ticked, the preview redraws in place each time you change a corner or a setting.
+3. **Save plan**, then in **Plans** press **Upload**. Every mission is read back and compared before the plan is marked uploaded.
+4. **Launch**. Drones take off 4 s apart, each climbing to its own transit altitude. On the map, a dotted line from each drone points to the waypoint it is flying to now.
+5. **Pause** (or the spacebar) puts every drone in scope into LOITER. **Resume…** shows which drones are ready and returns them to their previous mode.
+
+Survey speed defaults to 5 m/s; 2–5 m/s holds the lanes best. Tested with real ArduCopter 4.6.3 (SITL) at 5 m/s, drones stayed within 0.2 m of the lane and within 1 m of the planned path everywhere, corners included.
+
+### Moving one drone (drag on the map)
+
+Select a drone in the fleet list or on the map. If it is flying and holding (LOITER, GUIDED, BRAKE or POSHOLD), it glows and can be **dragged on the map**. Drop it and a box asks you to confirm, with the distance and an altitude you can change. On **Move**, the drone flies there in GUIDED, then goes back to the mode it was in (LOITER stays LOITER). Cancel puts the marker back. **Move…** in the drone panel does the same thing by clicking the map, which works on touch screens.
+
+A drone flying a mission has to be paused first. Followers in a formation can't be dragged (move the leader). Moves are limited to 2 km, and switching modes on the RC cancels the move.
 
 *One drone* mode plans a single drone with its own area, mission type and settings. Plans are layers: they stay on the map side by side, so different drones can do different jobs. Areas more than 10 km from a drone's home are refused.
 
@@ -225,7 +236,7 @@ SITL drones can also be started outside the program: `python tools/sitl_fleet.py
 ## Not done yet
 
 * Formations haven't flown on real hardware yet (SITL and the fake fleet only). Formation changes in flight, and collision-free joining when followers start far from their slots, are next.
-* The executable is built and tested on Linux only. Windows and macOS builds come from the CI workflow and haven't been run yet. The SITL download link is unverified.
+* The Windows exe is built and smoke-tested by CI (it starts and finds simulated drones), but nobody has clicked through it on a Windows PC yet. The SITL download link is unverified.
 * Offline map tile cache. The map needs internet; drones and plans still show without it.
 * At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.
 * Battery sorties, handing a dropped drone's lanes to another drone, a gradual speed ramp on Resume, and camera presets (lane spacing is set by hand for now).

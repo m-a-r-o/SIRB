@@ -2,13 +2,15 @@
 engine. Covers discovery, planning, upload + read-back, launch, Pause/Resume,
 a pilot override during a pause, and the mission finishing."""
 import asyncio
+import math
 import socket
 import tempfile
 
 import pytest
 
 from swarmctl.core import Core
-from swarmctl.geo import offset_ll
+from swarmctl.geo import nearest_on_path, offset_ll
+from swarmctl import planner as P
 from swarmctl.missions import load_plugins
 from swarmctl.safety import Safety
 from swarmctl.simulator import FakeCopter
@@ -123,6 +125,74 @@ async def test_full_mission_with_pause_resume_and_override():
         for s in (1, 2, 4, 5):
             p = tasks.progress(L, s)
             assert p["lanes_done"] == p["lanes"]
+    finally:
+        sim_task.cancel()
+        await core.stop()
+
+
+def lane_segments(L, sysid, home):
+    """Planned path for one drone, plus which of its segments are survey lanes."""
+    items = L.missions[sysid]
+    path = P.path_of(items, home)
+    lanes, k = set(), 0
+    for it in items:                       # path_of adds one point per takeoff/waypoint, two per land/rtl
+        if it.command in (P.NAV_TAKEOFF, P.NAV_WAYPOINT):
+            k += 1
+            if it.kind == "lane" and k >= 1:
+                prev = [i for i in items[:items.index(it)] if i.command == P.NAV_WAYPOINT]
+                if prev and prev[-1].kind == "lane" and prev[-1].lane == it.lane:
+                    lanes.add(k - 1)       # segment k-1 -> k is this lane
+        elif it.command in (P.NAV_LAND, P.NAV_RTL):
+            k += 2
+    return path, lanes
+
+
+@pytest.mark.asyncio
+async def test_drones_fly_the_planned_lanes():
+    """Every drone follows its planned path: on the lanes, and to and from the area."""
+    load_plugins()
+    p1 = free_port()
+    core = Core(tempfile.mkdtemp())
+    core.add_udp(p1, "127.0.0.1", name="WiFi")
+    safety = Safety(core)
+    tasks = TaskEngine(core, safety)
+    await core.start()
+    await tasks.start()
+    copters, sim_task = await start_fleet(4, [p1], speedup=10)
+    try:
+        assert await wait_for(lambda: len(core.vehicles) == 4 and all(v.home for v in core.vehicles.values()), 10)
+        area = [offset_ll(*HOME, n, e) for n, e in [(30, -100), (40, 120), (-150, 140), (-160, -110)]]
+        nofly = [[offset_ll(*HOME, n, e) for n, e in [(-40, 0), (-40, 40), (-80, 40), (-80, 0)]]]
+        L = tasks.plan(kind="split", mission_type="Grid survey", params={"altitude": 25, "speed": 5, "lane_spacing": 20},
+                       area=area, nofly=nofly, drones=[1, 2, 3, 4])
+        assert (await tasks.upload(L.id)) == {s: "ok" for s in L.drones}
+        paths = {c.sysid: lane_segments(L, c.sysid, core.vehicles[c.sysid].home) for c in copters}
+        await tasks.launch(L.id, stagger_s=0.3)
+        worst = {c.sysid: 0.0 for c in copters}
+        on_lane = {c.sysid: 0 for c in copters}
+        nf = __import__("shapely.geometry", fromlist=["Polygon"]).Polygon([(p[1], p[0]) for p in nofly[0]])
+        Point = __import__("shapely.geometry", fromlist=["Point"]).Point
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 120
+        while L.status != "done" and loop.time() < end:
+            for c in copters:
+                if not c.armed or c.z < 1:
+                    continue
+                lat, lon = c.ll()
+                assert not nf.contains(Point(lon, lat)), f"drone {c.sysid} flew into the no-fly zone"
+                path, lanes = paths[c.sysid]
+                d, seg, _ = nearest_on_path(path, lat, lon)
+                worst[c.sysid] = max(worst[c.sysid], d)
+                on_lane[c.sysid] += seg in lanes
+            await asyncio.sleep(0.02)
+        assert L.status == "done"
+        assert all(w < 1.0 for w in worst.values()), worst          # exact path in the fake sim
+        assert all(n > 10 for n in on_lane.values()), on_lane        # every drone spent time on its lanes
+        for c in copters:                                            # and landed back at home
+            assert not c.armed and math.hypot(c.x, c.y) < 2
+        for s in L.drones:
+            p = tasks.progress(L, s)
+            assert p["lanes_done"] == p["lanes"] > 0
     finally:
         sim_task.cancel()
         await core.stop()

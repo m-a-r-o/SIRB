@@ -152,7 +152,8 @@ class FakeCopter:
             return mavlink.MAVLink_gps_raw_int_message(int(time.time() * 1e6), 3, int(lat * 1e7), int(lon * 1e7),
                                                        int((self.z + 580) * 1000), 80, 120, 0, 0, 14)
         if msgid == 74:
-            return mavlink.MAVLink_vfr_hud_message(0, 0, int(self.heading), 0, self.z, 0)
+            gs = math.hypot(self.vel[0], self.vel[1])
+            return mavlink.MAVLink_vfr_hud_message(gs, gs, int(self.heading), 0, self.z, self.vel[2])
         if msgid == 42:
             n = len(self.mission[0])
             return mavlink.MAVLink_mission_current_message(self.seq, n, 0, 0)

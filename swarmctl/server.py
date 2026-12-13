@@ -59,6 +59,7 @@ class Server:
             "progress": prog,
             "sim": self.sim.status() if self.sim else None,
             "behaviors": self.behaviors.status() if self.behaviors else [],
+            "moves": self.flight.moves_status() if self.flight else {},
         }
 
     async def _push(self):
@@ -154,6 +155,10 @@ class Server:
             c.save_registry()
             return {}
         if op == "plan":
+            # live preview: re-generating replaces the previous preview of the same draft
+            old = t.layers.get(r.get("replace_layer") or "")
+            if old is not None and old.status == "preview":
+                t.delete(old.id)
             L = t.plan(kind=r["kind"], mission_type=r["mission_type"], params=r.get("params", {}),
                        area=[tuple(p) for p in r["area"]], nofly=[[tuple(p) for p in nf] for nf in r.get("nofly", [])],
                        drones=[int(x) for x in r["drones"]], name=r.get("name", ""), replace=r.get("replace", False))
@@ -185,6 +190,10 @@ class Server:
             return await f.set_mode(r.get("scope"), r["mode"])
         if op == "disarm":
             return await f.disarm(r.get("scope"))
+        if op == "relocate":
+            alt = r.get("alt")
+            return await f.relocate(int(r["sysid"]), float(r["lat"]), float(r["lon"]),
+                                    float(alt) if alt not in (None, "") else None)
         if op == "fly_to":
             alt = r.get("alt")
             return await f.fly_to(r.get("scope"), float(r["lat"]), float(r["lon"]),
