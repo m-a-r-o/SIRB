@@ -71,11 +71,12 @@ async def test_connect_all_in_order_and_radio_signal(monkeypatch):
         res = await conns.connect_all()
         assert [d["sysid"] for d in res["connected"]] == [1, 2, 3]          # lowest system ID first
         assert await wait_for(lambda: set(core.vehicles) == {1, 2, 3}, 5)
-        await asyncio.sleep(1)
         st = conns.status()
         assert all(p["link"] and p["drones"] for p in st["ports"]), st["ports"]
+        assert await wait_for(lambda: all(x["radio"] for x in core.link_health()), 10), \
+            [(x["name"], x["rx"], x["drones"], x["radio"]) for x in core.link_health()]
         h = core.link_health()
-        assert all(x["radio"] and x["radio"]["src"] == "sik" for x in h), h
+        assert all(x["radio"]["src"] == "sik" for x in h), h
         assert all(x["radio"]["margin"] > 50 for x in h), h                 # (180-40)/1.9 dB
         # a second Connect all finds nothing new and does not open anything twice
         res = await conns.connect_all()

@@ -87,7 +87,8 @@ class UdpLink(Link):
         self.targets = targets or []        # optional fixed peers to send to (e.g. bridge in AP mode)
         self.parsers: dict[tuple, object] = {}
         self.heard: dict[tuple, float] = {}  # peer -> last time a packet came from it
-        self.ignore_self: set[tuple] = set()  # our own address: a broadcast we send comes back to us
+        self.ignore_self: set[tuple] = set()
+        self.forgotten: dict[tuple, float] = {}   # peer -> when it was forgotten  # our own address: a broadcast we send comes back to us
         self.last_error = ""
         self.transport = None
 
@@ -114,13 +115,20 @@ class UdpLink(Link):
 
     def forget_peers(self, addrs) -> None:
         """Stop talking to these peers (e.g. the sockets of a simulation that was stopped)."""
+        now = time.monotonic()
         for a in addrs:
             self.parsers.pop(a, None)
             self.heard.pop(a, None)
+            self.forgotten[a] = now     # packets still in flight from it must not bring it back
 
     def _rx(self, data, addr):
         if addr in self.ignore_self:
             return
+        t = self.forgotten.get(addr)
+        if t is not None:
+            if time.monotonic() - t < 5.0:
+                return
+            del self.forgotten[addr]
         p = self.parsers.get(addr)
         if p is None:
             p = self.parsers[addr] = mavlink.MAVLink(None)

@@ -158,6 +158,7 @@ async def test_sitl_survey_follows_planned_path():
         await core.stop()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["Formation (ground-driven)", "Follow (onboard FOLLOW mode)"])
 async def test_sitl_leader_follower(kind):
     """Take off with the swarm buttons, fly the leader with Fly here, followers hold their slots."""
