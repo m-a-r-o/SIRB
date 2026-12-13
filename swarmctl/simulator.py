@@ -171,6 +171,10 @@ class FakeCopter:
             self.command(m, link)
         elif t == "SET_MODE":
             self.set_mode(m.custom_mode)
+        elif t == "MISSION_SET_CURRENT":
+            if 0 < m.seq < len(self.mission[0]):
+                self.seq, self.hold_t = m.seq, 0.0
+                self.send_all(mavlink.MAVLink_mission_current_message(self.seq, len(self.mission[0]) - 1, 0, 0))
         elif t == "SET_POSITION_TARGET_GLOBAL_INT":
             if self.mode == GUIDED and self.armed:
                 if self.params.get("FENCE_ENABLE") and self.fence_breached(m.lat_int / 1e7, m.lon_int / 1e7):
@@ -400,6 +404,12 @@ class FakeCopter:
                 self.fly_to(tx, ty, self.z, dt)
             else:
                 self.land_step(dt)
+        elif c == 19:                                   # LOITER_TIME: hold here for param1 seconds
+            tx, ty = (self.xy(it.x / 1e7, it.y / 1e7) if (it.x or it.y) else (self.x, self.y))
+            if self.fly_to(tx, ty, it.z, dt):
+                self.hold_t = getattr(self, "hold_t", 0.0) + dt
+                if self.hold_t >= it.param1:
+                    self.advance()
         elif c == 20:
             self.set_mode(RTL)
         elif c == 178:
@@ -410,6 +420,7 @@ class FakeCopter:
             self.advance()
 
     def advance(self):
+        self.hold_t = 0.0
         self.send_all(mavlink.MAVLink_mission_item_reached_message(self.seq))
         self.seq += 1
 

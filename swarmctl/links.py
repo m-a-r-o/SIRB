@@ -66,6 +66,10 @@ class _UdpProto(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         self.link._rx(data, addr)
 
+    def error_received(self, exc):
+        # e.g. "port unreachable" after a simulated drone stopped: never fatal for the link
+        self.link.last_error = str(exc)
+
 
 class UdpLink(Link):
     """Listens on a UDP port. Every sender (a WiFi bridge, SITL, a fake drone)
@@ -77,6 +81,8 @@ class UdpLink(Link):
         self.host, self.port = host, port
         self.targets = targets or []        # optional fixed peers to send to (e.g. bridge in AP mode)
         self.parsers: dict[tuple, object] = {}
+        self.heard: dict[tuple, float] = {}  # peer -> last time a packet came from it
+        self.last_error = ""
         self.transport = None
 
     async def open(self):
@@ -92,6 +98,19 @@ class UdpLink(Link):
                 break
             except OSError:
                 continue
+        # Windows: a datagram sent to a closed port (e.g. a stopped simulated drone) makes the next
+        # receive fail with WSAECONNRESET (10054), which can stop the receive loop. Turn that off.
+        if hasattr(socket, "SIO_UDP_CONNRESET"):
+            try:
+                sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+            except (OSError, ValueError):
+                pass
+
+    def forget_peers(self, addrs) -> None:
+        """Stop talking to these peers (e.g. the sockets of a simulation that was stopped)."""
+        for a in addrs:
+            self.parsers.pop(a, None)
+            self.heard.pop(a, None)
 
     def _rx(self, data, addr):
         p = self.parsers.get(addr)
@@ -99,7 +118,7 @@ class UdpLink(Link):
             p = self.parsers[addr] = mavlink.MAVLink(None)
             p.robust_parsing = True
         self.rx_bytes += len(data)
-        self.last_rx = time.monotonic()
+        self.last_rx = self.heard[addr] = time.monotonic()
         for msg in p.parse_buffer(data) or []:
             if msg.get_type() == "BAD_DATA":
                 continue
@@ -114,7 +133,10 @@ class UdpLink(Link):
         self.tx_bytes += len(buf)
 
     def remotes(self):
-        return list(set(self.parsers) | set(self.targets))
+        # peers heard in the last minute, plus fixed targets: a peer that went silent (a stopped
+        # simulation, a bridge that was switched off) stops getting heartbeats
+        now = time.monotonic()
+        return list({a for a, t in self.heard.items() if now - t < 60.0} | set(self.targets))
 
     def describe(self):
         return f"UDP port {self.port}" + (f" → {', '.join(f'{h}:{p}' for h, p in self.targets)}" if self.targets else "")

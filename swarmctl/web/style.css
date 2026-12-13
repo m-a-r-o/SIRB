@@ -229,3 +229,41 @@ dialog.wide { width: min(640px, 94vw); max-width: 640px; }
 .mvwrap .leaflet-popup-content-wrapper { background: var(--panel); color: var(--ink); border-radius: 6px; }
 .mvwrap .leaflet-popup-tip { background: var(--panel); }
 .mvpop { display: flex; flex-direction: column; gap: 6px; min-width: 200px; font: 14px/1.4 system-ui, sans-serif; }
+
+/* ---- planner: numbered steps, sticky footer ---------------------------------------- */
+.planhead { display: grid; gap: 6px; margin-bottom: 4px; }
+.planhead #planName { font-size: 15px; font-weight: 600; }
+.step { border-top: 1px solid var(--line); padding: 10px 0 8px; }
+.step h4 { margin: 0 0 8px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.step h4 .n { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent); color: #fff; font-size: 11px; }
+.step .row { flex-wrap: wrap; margin-bottom: 6px; }
+.step select.sm { width: auto; padding: 3px 6px; font-size: 12.5px; }
+#dronePick label.na { opacity: .55; }
+#dronePick small { color: var(--muted); margin-left: 3px; }
+.hint.warn { color: var(--danger); }
+details#moreSet { margin-top: 6px; }
+details#moreSet summary { cursor: pointer; font-size: 13px; color: var(--accent); padding: 4px 0; }
+.planfoot { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 8px 0 4px; margin-top: 8px; z-index: 1; }
+.planfoot .row { margin: 4px 0; }
+#map.preview-stale .leaflet-overlay-pane { opacity: .55; transition: opacity .2s; }
+
+/* ---- map tool bar (fly here / move) and the drawing bar ----------------------------- */
+#drawbar, #toolbar { max-width: calc(100% - 24px); flex-wrap: wrap; justify-content: center; box-sizing: border-box; }
+#drawbar #drawMsg, #toolMsg { font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+#toolbar { position: absolute; left: 50%; transform: translateX(-50%); top: 12px; z-index: 600; display: flex; gap: 8px;
+  align-items: center; background: var(--overlay); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--accent); }
+#toolbar[hidden], #drawbar[hidden] { display: none; }
+
+/* ---- hover tips ---------------------------------------------------------------------- */
+#tip { position: fixed; z-index: 10000; max-width: 300px; pointer-events: none; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 7px 10px;
+  font: 12.5px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
+#tip[hidden] { display: none; }
+#tip b { display: block; margin-bottom: 2px; }
+#tip b:empty { display: none; }
+#log { position: relative; }
+.tipsToggle { position: sticky; float: right; top: 0; font: 12px system-ui, sans-serif; color: var(--muted); background: var(--log-bg);
+  padding: 0 4px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+#previewBox.stale { opacity: .55; }
+.shape.pend { color: var(--accent); }

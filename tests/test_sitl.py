@@ -120,9 +120,12 @@ async def test_sitl_survey_follows_planned_path():
             await core.set_rate(s, 33, 10)
         await tasks.launch(L.id, stagger_s=2)
         worst, lane_worst, lane_n = {s: 0.0 for s in ids}, {s: 0.0 for s in ids}, {s: 0 for s in ids}
+        landing_together = 0
         loop = asyncio.get_running_loop()
         end = loop.time() + 400
         while L.status != "done" and loop.time() < end:
+            landing_together = max(landing_together, sum(1 for s in ids if core.vehicles[s].armed and
+                                                         core.vehicles[s].task_state == "landing"))
             for s in ids:
                 v = core.vehicles[s]
                 if not v.armed or v.alt < 2 or v.lat is None or v.mode != AUTO:
@@ -138,6 +141,10 @@ async def test_sitl_survey_follows_planned_path():
               "worst on lanes (m)", {s: round(w, 2) for s, w in lane_worst.items()}, "lane samples", lane_n)
         assert L.status == "done", {s: (core.vehicles[s].task_state, core.vehicles[s].mode_name) for s in ids}
         assert all(n > 20 for n in lane_n.values()), lane_n
+        # queued landing (the default): released one at a time by the ground station, not by timeout
+        cleared = [e["sysid"] for e in core.events if "Cleared to land" in e["text"]]
+        print("landing order", cleared, "most landing at once", landing_together)
+        assert sorted(cleared) == ids and landing_together == 1
         assert all(w < 2.0 for w in lane_worst.values()), lane_worst
         assert all(w < 8.0 for w in worst.values()), worst      # ArduCopter rounds corners a little
         for s in ids:

@@ -20,9 +20,9 @@ function connect() {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'snapshot') onSnapshot(m);
-    else if (m.type === 'layers') { S.layers = m.layers; renderLayers(); drawLayers(); renderPreview(); }
+    else if (m.type === 'layers') { S.layers = m.layers; renderLayers(); drawLayers(); renderDronePick(true); renderFleet(true); }
     else if (m.type === 'trails') drawTrails(m.trails);
-    else if (m.type === 'hello') { S.missions = m.missions; S.behaviorTypes = m.behaviors || []; S.modes = m.modes || [];
+    else if (m.type === 'hello') { S.launchDefaults = m.launch_defaults || {}; S.missions = m.missions; S.behaviorTypes = m.behaviors || []; S.modes = m.modes || [];
       renderMissionTypes(); renderBehaviorTypes(); renderModes(); }
     else if (m.type === 'reply' && pending[m.id]) { pending[m.id](m); delete pending[m.id]; }
   };
@@ -166,14 +166,7 @@ function askMove(id, ll, marker) {
 function startMove(id) {
   const why = canMove(S.byId[id]);
   if (why) return addEvent({ level: 'warn', text: `Can't move ${S.byId[id]?.name}: ${why}`, t: Date.now() / 1000 });
-  S.moveDrone = id;
-  map.getContainer().style.cursor = 'crosshair';
-  addEvent({ level: 'info', text: 'Click the map where the drone should go (Esc cancels)', t: Date.now() / 1000 });
-}
-function moveClick(ll) {
-  const id = S.moveDrone;
-  S.moveDrone = null; map.getContainer().style.cursor = '';
-  askMove(id, ll, null);
+  setTool({ k: 'move', id });
 }
 
 /* ------------------------------------------------------------------ fleet list */
@@ -186,7 +179,7 @@ function rank(v) {
 }
 function linkChips(v) {
   return Object.entries(v.links).map(([n, l]) =>
-    `<span class="lk ${l.age > 5 ? 'dead' : l.age > 2 ? 'stale' : ''}" title="${esc(n)}: last heard ${l.age}s ago, ${l.loss}% lost">${esc(n)}</span>`).join('');
+    `<span class="lk ${l.age > 5 ? 'dead' : l.age > 2 ? 'stale' : ''}" data-tip="${esc(n)}: last heard ${l.age}s ago, ${l.loss}% lost">${esc(n)}</span>`).join('');
 }
 function rowHtml(v) {
   const bat = v.battery == null ? '?' : v.battery;
@@ -208,7 +201,8 @@ function rowHtml(v) {
       ${problems.length ? `<span class="warn">${esc(problems.join(' · '))}</span>` : ''}
     </div>`;
 }
-function renderFleet() {
+function renderFleet(force) {
+  if (force) for (const r of Object.values(rows)) r._html = '';
   const list = $('vlist');
   const sorted = [...S.vehicles].sort((a, b) => rank(a) - rank(b) || a.sysid - b.sysid);
   for (const v of sorted) {
@@ -274,14 +268,14 @@ function renderDetail(full) {
   d.innerHTML = `<div class="row" style="justify-content:space-between"><h2><span class="dot" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${color(v.sysid)}"></span> ${esc(v.name)}</h2>
       <button class="sm" id="dClose">Close</button></div>${info}
     <div class="row">
-      <button class="sm primary" id="dMove" title="Click the map where this drone should go">Move…</button>
+      <button class="sm primary" id="dMove" data-tip="Move|Click the map where this drone should go, or drag its icon. Works in LOITER, GUIDED, POSHOLD, BRAKE and RTL.">Move…</button>
       <button class="sm" data-act="pause">${v.paused ? 'Resume…' : 'Pause'}</button>
       <button class="sm" data-act="rtl">RTL</button><button class="sm" data-act="land">Land</button>
       <select id="dMode" class="sm" aria-label="Set mode"><option value="">Set mode…</option>${['LOITER','GUIDED','AUTO','RTL','LAND','BRAKE','STABILIZE','ALT_HOLD'].map(m => `<option>${m}</option>`).join('')}</select>
     </div>
     <div class="row" style="margin-top:8px">
       <input id="dName" value="${esc(v.name)}" aria-label="Name" style="flex:1">
-      <input id="dEnd" type="number" min="1" step="1" value="${esc(v.profile.endurance_min ?? '')}" placeholder="Flight time (min)" title="Flight time in minutes: drones with more get bigger cells" style="width:130px">
+      <input id="dEnd" type="number" min="1" step="1" value="${esc(v.profile.endurance_min ?? '')}" placeholder="Flight time (min)" data-tip="Flight time|Minutes this drone can fly. In a split survey, drones with more get bigger cells." style="width:130px">
       <button class="sm" id="dSave">Save</button>
     </div>`;
   $('dMove').onclick = () => startMove(v.sysid);
@@ -304,15 +298,17 @@ function renderDetail(full) {
 function renderScope() {
   const sel = $('scope'), cur = sel.value || 'fleet';
   const opts = [['fleet', `Whole fleet (${S.vehicles.length})`],
-    ...Object.entries(S.groups).map(([g, ids]) => [`g:${g}`, `Group ${g} (${ids.length})`])];
-  if (S.selected.size) opts.push(['sel', `Selected drones (${S.selected.size})`]);
+    ...Object.entries(S.groups).map(([g, ids]) => [`g:${g}`, `Group ${g} (${ids.length})`]),
+    ['sel', `Checked drones (${S.selected.size})`]];
+  // a group that vanished stays selected and visibly gone: never silently widen to the fleet
+  if (cur.startsWith('g:') && !S.groups[cur.slice(2)]) opts.push([cur, `Group ${cur.slice(2)} (gone)`]);
   const html = opts.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
-  if (sel._html !== html) { sel.innerHTML = html; sel._html = html; sel.value = opts.some(o => o[0] === cur) ? cur : 'fleet'; }
+  if (sel._html !== html) { sel.innerHTML = html; sel._html = html; sel.value = cur; if (sel.value !== cur) sel.value = 'fleet'; }
 }
 function scope() {
   const v = $('scope').value || 'fleet';
   if (v === 'sel') return { type: 'drones', ids: [...S.selected] };
-  if (v.startsWith('g:')) return { type: 'group', name: v.slice(2) };
+  if (v.startsWith('g:')) return { type: 'drones', ids: [...(S.groups[v.slice(2)] || [])] };
   return { type: 'fleet' };
 }
 function scopeIds(sc) {
@@ -320,16 +316,32 @@ function scopeIds(sc) {
   if (sc.type === 'group') return S.groups[sc.name] || [];
   return S.vehicles.map(v => v.sysid);
 }
-function pauseScope() { call('pause', { scope: scope() }); }
+/* the target frozen into explicit ids, so a confirm dialog acts on exactly the drones it named */
+function target() {
+  const ids = scopeIds(scope()).filter(id => S.byId[id]).sort((a, b) => a - b);
+  const names = ids.map(id => S.byId[id].name);
+  const list = names.length <= 6 ? names.join(', ') : `${names.slice(0, 5).join(', ')} and ${names.length - 5} more`;
+  return { scope: { type: 'drones', ids }, ids, label: `${scopeLabel()}: ${list}` };
+}
+function needTarget(t, what) {
+  if (t.ids.length) return true;
+  addEvent({ level: 'warn', t: Date.now() / 1000, text: `${what}: the command target has no drones. Check some drones or pick another target.` });
+  return false;
+}
+function targetLabel() { return target().label; }
+function pauseScope() {
+  const sc = scope();
+  if (sc.type === 'drones' && !sc.ids.length) return needTarget({ ids: [] }, 'Pause');
+  call('pause', { scope: sc });
+}
 $('btnPause').onclick = pauseScope;
 $('btnResume').onclick = () => openResume(scope());
-$('btnRtl').onclick = () => confirmBox('Return to launch: every drone in scope flies home at its own RTL altitude and lands.', () => call('rtl', { scope: scope() }));
-$('btnLand').onclick = () => confirmBox('Land every drone in scope where it is now?', () => call('land', { scope: scope() }));
+$('btnRtl').onclick = () => { const t = target(); if (needTarget(t, 'RTL')) confirmBox(`Return to launch (${t.label}): each flies home at its own RTL altitude and lands.`, () => call('rtl', { scope: t.scope })); };
+$('btnLand').onclick = () => { const t = target(); if (needTarget(t, 'Land')) confirmBox(`Land where they are now: ${t.label}?`, () => call('land', { scope: t.scope })); };
 document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.target.closest('input,select,textarea,button,dialog')) { e.preventDefault(); pauseScope(); }
-  if (e.key === 'Escape' && S.draw) cancelDraw();
-  if (e.key === 'Escape' && S.moveDrone) { S.moveDrone = null; map.getContainer().style.cursor = ''; }
-  if (e.key === 'Enter' && S.draw && !e.target.closest('input,select,textarea,button,dialog')) finishDraw(false);
+  if (e.key === 'Escape' && S.tool && !e.target.closest('dialog')) setTool(null);
+  if (e.key === 'Enter' && S.tool?.k === 'draw' && !e.target.closest('input,select,textarea,button,dialog')) finishDraw();
 });
 
 let resumeScope = null;
@@ -361,9 +373,13 @@ $('killGo').onclick = () => {
 };
 
 let confirmCb = null;
-function confirmBox(msg, cb, okText = 'OK') { $('confirmMsg').textContent = msg; $('confirmYes').textContent = okText; confirmCb = cb; $('confirmDlg').showModal(); }
+let confirmNo = null;
+function confirmBox(msg, cb, okText = 'OK', onNo = null) {
+  $('confirmMsg').textContent = msg; $('confirmYes').textContent = okText; confirmCb = cb; confirmNo = onNo; $('confirmDlg').showModal();
+}
 $('confirmNo').onclick = () => $('confirmDlg').close();
-$('confirmYes').onclick = () => { $('confirmDlg').close(); confirmCb && confirmCb(); };
+$('confirmYes').onclick = () => { const cb = confirmCb; confirmCb = null; confirmNo = null; $('confirmDlg').close(); cb && cb(); };
+$('confirmDlg').addEventListener('close', () => { const n = confirmNo; confirmNo = null; confirmCb = null; n && n(); });
 
 /* ------------------------------------------------------------------ snapshot */
 let tick = 0;
@@ -373,7 +389,7 @@ function onSnapshot(m) {
   S.byId = Object.fromEntries(m.vehicles.map(v => [v.sysid, v]));
   S.groups = m.groups;
   S.progress = m.progress;
-  $('links').innerHTML = m.links.map(l => `<span class="chip ${l.error ? 'bad' : l.age != null && l.age < 3 ? 'ok' : ''}" title="${esc(l.error || `${l.rx} packets in`)}">${esc(l.name)}${l.error ? ' ✖' : ''}</span>`).join('');
+  $('links').innerHTML = m.links.map(l => `<span class="chip ${l.error ? 'bad' : l.age != null && l.age < 3 ? 'ok' : ''}" data-tip="${esc(l.name)}|${esc(l.error || `${l.rx} packets in`)}">${esc(l.name)}${l.error ? ' ✖' : ''}</span>`).join('');
   renderFleet();
   renderScope();
   updateMarkers();
@@ -410,67 +426,229 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   $('tab-sim').hidden = b.dataset.tab !== 'sim';
   $('tab-new').hidden = b.dataset.tab !== 'new';
   $('tab-swarm').hidden = b.dataset.tab !== 'swarm';
-  if (b.dataset.tab !== 'new' && S.draw) finishDraw(true);   // leaving the planner keeps the shape
+  // leaving a tab cancels any map targeting; a half-drawn shape is kept and can be continued
+  if (S.tool && !(S.tool.k === 'draw' && b.dataset.tab === 'new')) setTool(null);
   renderDraft();
   if (b.dataset.tab === 'swarm') renderSwarmTab(true);
 });
-const hints = {
-  split: 'Draw one area. swarmctl splits it into one cell per drone, sized by each drone\'s flight time, and plans every drone\'s lanes.',
-  individual: 'Plan one drone on its own, with its own area, mission type and settings. It stays on the map as a separate plan, so each drone can do something different.',
+/* ================================================================== planner
+   One draft at a time, kept in the browser until it is saved. Every edit bumps the draft's
+   revision; previews are read-only server calls tagged with that revision, and a reply for an
+   older revision is ignored. Save re-plans on the server from exactly what is on screen. */
+const DRAFT_KEY = 'swarmctl.draft.v2';
+const KIND_HINT = {
+  split: 'Draw the area, then choose drones to divide the work.',
+  individual: 'One drone with its own area and settings. It stays on the map as its own plan.',
 };
-document.querySelectorAll('#kindSeg button').forEach(b => b.onclick = () => {
-  S.kind = b.dataset.kind;
-  document.querySelectorAll('#kindSeg button').forEach(x => x.classList.toggle('on', x === b));
-  $('kindHint').textContent = hints[S.kind];
-  renderDronePick(true);
-});
-$('kindHint').textContent = hints.split;
-
-function renderMissionTypes() {
-  $('missionType').innerHTML = S.missions.map(m => `<option>${esc(m.name)}</option>`).join('');
-  renderParams();
+function newDraft(keep) {
+  return { v: 2, id: Math.random().toString(36).slice(2, 10), rev: 0, name: '', kind: keep?.kind || 'split',
+           mission_type: keep?.mission_type || '', params: {}, drones: [], area: [], nofly: [], pending: null,
+           launch: { ...(S.launchDefaults || {}) } };
 }
-$('missionType').onchange = renderParams;
-function renderParams() {
-  const m = S.missions.find(x => x.name === $('missionType').value);
-  if (!m) return;
-  $('params').innerHTML = `<p class="hint">${esc(m.description)}</p><div class="pgrid">` + m.params.map(p =>
-    `<label title="${esc(p.help)}">${esc(p.label)}${p.unit ? ` (${esc(p.unit)})` : ''}
-      <input data-p="${esc(p.name)}" type="${p.type === 'float' || p.type === 'int' ? 'number' : 'text'}" step="any"
-        value="${p.default ?? ''}" placeholder="${p.default == null ? 'auto' : ''}"></label>`).join('') + '</div>';
-}
-function renderDronePick(force, fromSelection) {
-  const box = $('dronePick');
-  const type = S.kind === 'split' ? 'checkbox' : 'radio';
-  const cur = new Set([...box.querySelectorAll('input:checked')].map(i => +i.value));
-  const key = type + S.vehicles.map(v => v.sysid + v.name).join();
-  if (!force && box._key === key) return;
-  const pick = fromSelection || !cur.size ? S.selected : cur;
-  let first = true;
-  box.innerHTML = S.vehicles.map(v => {
-    let on = pick.has(v.sysid);
-    if (type === 'radio') { on = on && first; if (on) first = false; }
-    return `<label><input type="${type}" name="dp" value="${v.sysid}" ${on ? 'checked' : ''}>
-      <span class="dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${color(v.sysid)}"></span>${esc(v.name)}</label>`;
-  }).join('') || '<span class="muted">No drones connected.</span>';
-  box._key = key;
-}
-
-/* drawing: the draft (area + no-fly zones) is kept until the plan is saved, survives
-   switching tools and tabs, is stored in the browser, and every corner can be dragged. */
-const DRAFT_KEY = 'swarmctl.draft';
-function saveDraft() {
-  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ area: S.draft.area, nofly: S.draft.nofly, previewId: S.previewId })); } catch (e) {}
-}
+S.draft = newDraft();
+S.preview = null;            // { rev, grid } | { rev, layer } | { rev, error }
+S.previewPending = 0;
+function saveDraft() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(S.draft)); } catch (e) {} }
+function draftHasWork(d = S.draft) { return d.area.length || d.nofly.length || d.pending || d.drones.length || d.name; }
 (function loadDraft() {
   try {
     const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
-    if (d && Array.isArray(d.area) && Array.isArray(d.nofly)) {
-      S.draft = { area: d.area, nofly: d.nofly };
-      S.previewId = d.previewId || null;
+    if (d && d.v === 2) S.draft = Object.assign(newDraft(), d);
+    else {                                      // older version: shapes only
+      const o = JSON.parse(localStorage.getItem('swarmctl.draft') || 'null');
+      if (o && Array.isArray(o.area)) Object.assign(S.draft, { area: o.area, nofly: o.nofly || [] });
+      localStorage.removeItem('swarmctl.draft');
     }
   } catch (e) {}
 })();
+let draftRestored = false;
+/* put the draft into the form; called once the mission schema (hello) has arrived */
+function applyDraftToForm() {
+  const d = S.draft;
+  if (!S.missions.length) return;
+  if (!S.missions.some(m => m.name === d.mission_type)) d.mission_type = S.missions[0].name;
+  $('missionType').value = d.mission_type;
+  $('mtWrap').hidden = S.missions.length < 2;
+  $('planName').value = d.name;
+  setKindUI();
+  renderParams();
+  renderLaunchUI();
+  renderDronePick(true);
+  renderDraft();
+  if (!draftRestored && draftHasWork()) {
+    draftRestored = true;
+    $('planMsg').textContent = `Restored your unsaved draft${d.name ? ` '${d.name}'` : ''}.`;
+  }
+  draftRestored = true;
+  touch(true);
+}
+function touch(recompute = true) {
+  S.draft.rev++;
+  saveDraft();
+  if (recompute) schedulePreview();
+  renderPreviewBox();
+}
+
+/* -- form: kind, name, mission type, parameters ------------------------------------- */
+function setKindUI() {
+  document.querySelectorAll('#kindSeg button').forEach(x => x.classList.toggle('on', x.dataset.kind === S.draft.kind));
+  $('kindHint').textContent = KIND_HINT[S.draft.kind];
+}
+document.querySelectorAll('#kindSeg button').forEach(b => b.onclick = () => {
+  S.draft.kind = b.dataset.kind;
+  if (S.draft.kind === 'individual') S.draft.drones = S.draft.drones.slice(0, 1);
+  setKindUI(); renderDronePick(true); touch();
+});
+$('planName').addEventListener('input', () => { S.draft.name = $('planName').value; touch(false); });
+function renderMissionTypes() { $('missionType').innerHTML = S.missions.map(m => `<option>${esc(m.name)}</option>`).join(''); applyDraftToForm(); }
+$('missionType').onchange = () => { S.draft.mission_type = $('missionType').value; S.draft.params = {}; renderParams(); touch(); };
+function missionSchema() { return S.missions.find(x => x.name === S.draft.mission_type); }
+function paramField(p) {
+  const v = S.draft.params[p.name];
+  const off = p.name === 'trigger_distance';
+  return `<label data-tip="${esc(p.label)}|${esc(p.help || '')}${p.min != null ? ` Minimum ${p.min}${p.unit ? ' ' + p.unit : ''}.` : ''}${p.max != null ? ` Maximum ${p.max}.` : ''}">${esc(p.label)}${p.unit ? ` (${esc(p.unit)})` : ''}
+    <input data-p="${esc(p.name)}" type="${p.type === 'float' || p.type === 'int' ? 'number' : 'text'}" step="any"
+      ${p.min != null ? `min="${p.min}"` : ''} ${p.max != null ? `max="${p.max}"` : ''}
+      value="${esc(v ?? (p.default ?? ''))}" placeholder="${p.default == null ? 'auto' : off ? 'Off' : ''}"></label>`;
+}
+function renderParams() {
+  const m = missionSchema();
+  if (!m) return;
+  const main = m.params.filter(p => !p.advanced), more = m.params.filter(p => p.advanced);
+  $('mtDesc').textContent = m.description;
+  $('params').innerHTML = '<div class="pgrid">' + main.map(paramField).join('') + '</div>';
+  $('paramsMore').innerHTML = '<div class="pgrid">' + more.map(paramField).join('') + '</div>';
+  $('moreSet').hidden = !more.length;
+  moreSummary();
+}
+function moreSummary() {
+  const m = missionSchema();
+  if (!m) return;
+  const changed = m.params.filter(p => p.advanced && S.draft.params[p.name] != null && S.draft.params[p.name] !== '' && String(S.draft.params[p.name]) !== String(p.default ?? ''));
+  $('moreSum').textContent = changed.length ? '· ' + changed.map(p => `${p.label} ${S.draft.params[p.name]}${p.unit ? ' ' + p.unit : ''}`).join(' · ') : '';
+}
+function onParamInput(e) {
+  const i = e.target.closest('[data-p]');
+  if (!i) return;
+  S.draft.params[i.dataset.p] = i.value;
+  moreSummary();
+  touch();
+}
+$('params').addEventListener('input', onParamInput);
+$('paramsMore').addEventListener('input', onParamInput);
+function paramValue(name) {
+  const p = missionSchema()?.params.find(x => x.name === name);
+  const v = S.draft.params[name];
+  return v === undefined || v === '' ? p?.default ?? null : v;
+}
+
+/* -- take-off and landing ------------------------------------------------------------- */
+const LO_FIELDS = { loGap: 'gap_s', loWave: 'wave_size', loWaveGap: 'wave_gap_s', loClear: 'clear_m' };
+function renderLaunchUI() {
+  const o = S.draft.launch = { ...(S.launchDefaults || {}), ...S.draft.launch };
+  $('loTakeoff').value = o.takeoff; $('loLanding').value = o.landing;
+  for (const [id, k] of Object.entries(LO_FIELDS)) $(id).value = o[k] ?? '';
+  $('loGapW').hidden = o.takeoff !== 'gap';
+  $('loWaveW').hidden = $('loWaveGapW').hidden = o.takeoff !== 'waves';
+  $('loClearW').hidden = o.takeoff !== 'distance';
+}
+['loTakeoff', 'loLanding', ...Object.keys(LO_FIELDS)].forEach(id => $(id).addEventListener('input', () => {
+  const o = S.draft.launch;
+  o.takeoff = $('loTakeoff').value; o.landing = $('loLanding').value;
+  for (const [i, k] of Object.entries(LO_FIELDS)) o[k] = $(i).value === '' ? S.launchDefaults?.[k] : +$(i).value;
+  renderLaunchUI(); touch();
+}));
+function launchText(o, n) {
+  if (n <= 1) return '';
+  const t = { gap: `one every ${o.gap_s} s`, waves: `in waves of ${o.wave_size}, ${o.wave_gap_s} s apart`,
+              distance: `each once the previous one is ${o.clear_m} m clear` }[o.takeoff];
+  const l = { finish: 'each lands when done', queue: 'land one at a time', battery: 'land one at a time, lowest battery first' }[o.landing];
+  return `Take off ${t}; ${l}.`;
+}
+
+/* -- drones for this plan (independent of the fleet checkboxes and the command target) -- */
+function planOf(id) { return S.layers.find(l => ['saved', 'uploaded', 'running'].includes(l.status) && l.drones.includes(id)); }
+function renderDronePick(force) {
+  const box = $('dronePick');
+  const type = S.draft.kind === 'split' ? 'checkbox' : 'radio';
+  const key = type + S.vehicles.map(v => v.sysid + v.name + v.group + (planOf(v.sysid)?.id || '') + v.connected).join() + S.draft.drones.join();
+  if (!force && box._key === key) return;
+  box._key = key;
+  const pick = new Set(S.draft.drones);
+  box.innerHTML = S.vehicles.map(v => {
+    const pl = planOf(v.sysid), busy = pl && pl.status !== 'saved';
+    const note = !v.connected ? 'no link' : busy ? `${pl.status} in ${pl.name}` : pl ? `in ${pl.name}` : v.group || '';
+    return `<label class="${busy || !v.connected ? 'na' : ''}"><input type="${type}" name="dp" value="${v.sysid}" ${pick.has(v.sysid) ? 'checked' : ''}>
+      <span class="dot" style="background:${color(v.sysid)}"></span>${esc(v.name)}${note ? `<small>${esc(note)}</small>` : ''}</label>`;
+  }).join('') || '<span class="muted">No drones yet. Connect drones or start a simulation. You can draw the area already.</span>';
+  const missing = S.draft.drones.filter(id => !S.byId[id]);
+  $('pickMissing').textContent = missing.length && S.vehicles.length ? `Not connected: ${missing.map(id => 'Drone ' + id).join(', ')}` : '';
+  $('pickCount').textContent = S.draft.drones.length ? `· ${S.draft.drones.length} chosen` : '';
+  $('pickSel').textContent = `Use checked (${S.selected.size})`;
+  $('pickSel').disabled = !S.selected.size;
+  const gs = Object.entries(S.groups);
+  $('pickGroup').innerHTML = '<option value="">Add group…</option>' + gs.map(([g, ids]) => `<option value="${esc(g)}">${esc(g)} (${ids.length})</option>`).join('');
+  $('pickGroup').hidden = !gs.length || S.draft.kind !== 'split';
+}
+$('dronePick').addEventListener('change', () => {
+  S.draft.drones = [...$('dronePick').querySelectorAll('input:checked')].map(i => +i.value);
+  renderDronePick(true); touch();
+});
+$('pickSel').onclick = () => {
+  let ids = [...S.selected];
+  if (S.draft.kind === 'individual') ids = ids.slice(0, 1);
+  S.draft.drones = ids; renderDronePick(true); touch();
+};
+$('pickGroup').onchange = () => {
+  const ids = S.groups[$('pickGroup').value] || [];
+  S.draft.drones = [...new Set([...S.draft.drones, ...ids])];
+  $('pickGroup').value = ''; renderDronePick(true); touch();
+};
+$('pickNone').onclick = () => { S.draft.drones = []; renderDronePick(true); touch(); };
+
+/* -- map tools: exactly one at a time ------------------------------------------------- */
+S.tool = null;                 // null | {k:'draw', shape} | {k:'flyhere'} | {k:'move', id}
+function setTool(t) {
+  exitTool();
+  S.tool = t;
+  if (!t) return;
+  map.getContainer().style.cursor = 'crosshair';
+  if (t.k === 'draw') {
+    if (!S.draft.pending || S.draft.pending.kind !== t.shape) S.draft.pending = { kind: t.shape, pts: [] };
+    $('drawbar').hidden = false; drawPrompt(); renderDraft();
+  } else {
+    $('toolbar').hidden = false;
+    $('toolMsg').textContent = t.k === 'flyhere' ? `Fly here: click the map for ${targetLabel()}` : `Move ${S.byId[t.id]?.name || ''}: click the map`;
+  }
+  if (t.k === 'flyhere') { $('btnFlyHere').classList.add('primary'); $('btnFlyHere').textContent = 'Click the map… (Esc)'; }
+}
+function exitTool() {
+  const t = S.tool;
+  S.tool = null;
+  map.getContainer().style.cursor = '';
+  $('drawbar').hidden = true; $('toolbar').hidden = true;
+  $('btnFlyHere').classList.remove('primary'); $('btnFlyHere').textContent = 'Fly here…';
+  if (S.rubber) { gDraft.removeLayer(S.rubber); S.rubber = null; }
+  if (t && t.k === 'draw') { saveDraft(); renderDraft(); }
+}
+$('toolCancel').onclick = () => setTool(null);
+map.on('click', (e) => {
+  const t = S.tool;
+  if (!t) return;
+  if (t.k === 'flyhere') { setTool(null); flyHereClick(e.latlng); }
+  else if (t.k === 'move') { setTool(null); askMove(t.id, e.latlng, null); }
+  else if (t.k === 'draw') { S.draft.pending.pts.push([e.latlng.lat, e.latlng.lng]); saveDraft(); drawPrompt(); renderDraft(); }
+});
+map.on('mousemove', (e) => {
+  const p = S.tool?.k === 'draw' && S.draft.pending;
+  if (!p || !p.pts.length) return;
+  const ll = [p.pts[p.pts.length - 1], [e.latlng.lat, e.latlng.lng]];
+  if (p.pts.length >= 2) ll.push(p.pts[0]);
+  if (!S.rubber) S.rubber = L.polyline(ll, { color: cssv(p.kind === 'area' ? '--map-area' : '--map-nofly'), weight: 1.5, dashArray: '4 4', interactive: false }).addTo(gDraft);
+  else S.rubber.setLatLngs(ll);
+});
+
+/* -- drawing ----------------------------------------------------------------------- */
 function areaM2(pts) {
   if (pts.length < 3) return 0;
   const lat0 = pts[0][0] * Math.PI / 180, R = 6378137;
@@ -480,80 +658,60 @@ function areaM2(pts) {
   return Math.abs(a) / 2;
 }
 const fmtHa = (m2) => m2 >= 10000 ? `${(m2 / 10000).toFixed(m2 >= 1e5 ? 1 : 2)} ha` : `${Math.round(m2)} m²`;
-
-function startDraw(kind) {
-  if (S.draw) finishDraw(true);              // keep what was being drawn, never throw it away
-  S.draw = { kind, pts: [] };
-  $('drawbar').hidden = false;
-  drawPrompt();
-  map.getContainer().style.cursor = 'crosshair';
-  renderDraft();
+function startDraw(shape) {
+  const p = S.draft.pending;
+  if (p && p.kind !== shape) {                    // another shape is half drawn: keep it if it can be a shape
+    if (p.pts.length >= 3) commitPending();
+    else if (p.pts.length) addEvent({ level: 'warn', text: `Unfinished ${p.kind === 'area' ? 'area' : 'no-fly zone'} dropped: it had fewer than 3 corners`, t: Date.now() / 1000 });
+    S.draft.pending = null;
+  }
+  setTool({ k: 'draw', shape });
 }
 function drawPrompt() {
-  const n = S.draw.pts.length, what = S.draw.kind === 'area' ? 'survey area' : 'no-fly zone';
-  $('drawMsg').textContent = n < 3 ? `Click the map to place the corners of the ${what} (${n} placed, need 3)`
-    : `${n} corners · ${fmtHa(areaM2(S.draw.pts))} · click the first corner or Finish to close`;
+  const p = S.draft.pending, n = p.pts.length, what = p.kind === 'area' ? 'survey area' : 'no-fly zone';
+  $('drawMsg').textContent = n < 3 ? `Click the map to place the corners of the ${what} · ${n} placed, 3 needed`
+    : `${what[0].toUpperCase() + what.slice(1)} · ${n} corners · ${fmtHa(areaM2(p.pts))}. Click the first corner, press Enter or Finish.`;
   $('drawDone').disabled = n < 3;
+  $('drawUndo').disabled = !n;
 }
-/* commit the shape being drawn if it has 3+ corners; quiet=true when called because the user moved on */
-function finishDraw(quiet) {
-  if (!S.draw) return;
-  const { kind, pts } = S.draw;
-  if (pts.length >= 3) {
-    if (kind === 'area') S.draft.area = pts; else S.draft.nofly.push(pts);
-    saveDraft();
-    schedulePreview();
-  } else if (pts.length && quiet) {
-    addEvent({ level: 'warn', text: `Unfinished ${kind === 'area' ? 'area' : 'no-fly zone'} dropped: it had fewer than 3 corners`, t: Date.now() / 1000 });
-  }
-  endDraw();
+function commitPending() {
+  const p = S.draft.pending;
+  if (!p || p.pts.length < 3) return false;
+  if (p.kind === 'area') S.draft.area = p.pts; else S.draft.nofly.push(p.pts);
+  S.draft.pending = null;
+  return true;
 }
-function endDraw() { S.draw = null; $('drawbar').hidden = true; map.getContainer().style.cursor = ''; if (S.rubber) { gDraft.removeLayer(S.rubber); S.rubber = null; } renderDraft(); }
-function cancelDraw() { endDraw(); }
-map.on('click', (e) => {
-  if (S.flyHere) { flyHereClick(e.latlng); return; }
-  if (S.moveDrone) { moveClick(e.latlng); return; }
-  if (S.draw) { S.draw.pts.push([e.latlng.lat, e.latlng.lng]); drawPrompt(); renderDraft(); }
-});
-map.on('mousemove', (e) => {
-  if (!S.draw || !S.draw.pts.length) return;
-  const last = S.draw.pts[S.draw.pts.length - 1], first = S.draw.pts[0];
-  const ll = [last, [e.latlng.lat, e.latlng.lng]];
-  if (S.draw.pts.length >= 2) ll.push(first);
-  if (!S.rubber) S.rubber = L.polyline(ll, { color: cssv(S.draw.kind === 'area' ? '--map-area' : '--map-nofly'), weight: 1.5, dashArray: '4 4', interactive: false }).addTo(gDraft);
-  else S.rubber.setLatLngs(ll);
-});
-$('drawUndo').onclick = () => { if (S.draw) { S.draw.pts.pop(); drawPrompt(); renderDraft(); } };
-$('drawCancel').onclick = cancelDraw;
-$('drawDone').onclick = () => finishDraw(false);
+function finishDraw() {
+  if (commitPending()) { setTool(null); renderDraft(); touch(); }
+}
+$('drawUndo').onclick = () => { const p = S.draft.pending; if (p) { p.pts.pop(); saveDraft(); drawPrompt(); renderDraft(); } };
+$('drawCancel').onclick = () => { S.draft.pending = null; setTool(null); renderDraft(); };
+$('drawDone').onclick = finishDraw;
 $('drawArea').onclick = () => startDraw('area');
 $('drawNofly').onclick = () => startDraw('nofly');
 $('clearDraw').onclick = () => {
-  if (!S.draft.area.length && !S.draft.nofly.length) return;
+  if (!S.draft.area.length && !S.draft.nofly.length && !S.draft.pending) return;
   confirmBox('Remove the area and all no-fly zones from this draft?', () => {
-    S.draft = { area: [], nofly: [] }; endDraw(); saveDraft(); discardPreview();
+    S.draft.area = []; S.draft.nofly = []; S.draft.pending = null; setTool(null); renderDraft(); touch();
   }, 'Clear');
 };
 $('shapeList').addEventListener('click', (e) => {
   const b = e.target.closest('[data-shape]');
   if (!b) return;
   const [act, i] = b.dataset.shape.split(':');
+  if (act === 'cont') { startDraw(S.draft.pending.kind); return; }
+  if (act === 'drop') { S.draft.pending = null; saveDraft(); renderDraft(); return; }
   if (act === 'zoom') { const pts = i === 'a' ? S.draft.area : S.draft.nofly[+i]; map.fitBounds(L.latLngBounds(pts).pad(.3)); return; }
-  if (act === 'del') {
-    if (i === 'a') S.draft.area = []; else S.draft.nofly.splice(+i, 1);
-    saveDraft(); renderDraft();
-    if (!S.draft.area.length) discardPreview(); else schedulePreview();
-  }
+  if (act === 'del') { if (i === 'a') S.draft.area = []; else S.draft.nofly.splice(+i, 1); renderDraft(); touch(); }
 });
-
-function editable() { return !S.draw && !$('tab-new').hidden; }
+function editable() { return !S.tool && !$('tab-new').hidden; }
 function vtxIcon(cls) { return L.divIcon({ className: 'vtx ' + cls, iconSize: [12, 12], iconAnchor: [6, 6] }); }
 /* corner handles: drag to move, double-click / right-click to delete; mid-edge handles add a corner */
-function addHandles(pts, color, commit) {
-  const poly = L.polygon(pts, { color, weight: 2, fillOpacity: .06, interactive: false }).addTo(gDraft);
+function addHandles(pts, col, commit) {
+  const poly = L.polygon(pts, { color: col, weight: 2, fillOpacity: .06, interactive: false }).addTo(gDraft);
   const live = pts.map(p => p.slice());
   pts.forEach((p, i) => {
-    const m = L.marker(p, { icon: vtxIcon(''), draggable: true, keyboard: false, zIndexOffset: 2000, title: 'Drag to move · double-click to delete' }).addTo(gDraft);
+    const m = L.marker(p, { icon: vtxIcon(''), draggable: true, keyboard: false, zIndexOffset: 2000 }).addTo(gDraft);
     m.on('drag', (e) => { live[i] = [e.latlng.lat, e.latlng.lng]; poly.setLatLngs(live); });
     m.on('dragend', () => commit(live.map(q => q.slice())));
     const del = (e) => {
@@ -566,7 +724,7 @@ function addHandles(pts, color, commit) {
   pts.forEach((p, i) => {
     const q = pts[(i + 1) % pts.length];
     const mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
-    const m = L.marker(mid, { icon: vtxIcon('mid'), draggable: true, keyboard: false, zIndexOffset: 1900, title: 'Drag to add a corner' }).addTo(gDraft);
+    const m = L.marker(mid, { icon: vtxIcon('mid'), draggable: true, keyboard: false, zIndexOffset: 1900 }).addTo(gDraft);
     const withNew = (ll) => [...live.slice(0, i + 1), ll, ...live.slice(i + 1)];
     m.on('drag', (e) => poly.setLatLngs(withNew([e.latlng.lat, e.latlng.lng])));
     m.on('dragend', (e) => { const ll = e.target.getLatLng(); commit(withNew([ll.lat, ll.lng])); });
@@ -576,90 +734,114 @@ function addHandles(pts, color, commit) {
 function renderDraft() {
   gDraft.clearLayers();
   S.rubber = null;
-  const ca = cssv('--map-area'), cn = cssv('--map-nofly');
+  const d = S.draft, ca = cssv('--map-area'), cn = cssv('--map-nofly');
   const edit = editable();
-  if (S.draft.area.length) {
-    if (edit) addHandles(S.draft.area, ca, (pts) => { S.draft.area = pts; saveDraft(); renderDraft(); schedulePreview(); });
-    else L.polygon(S.draft.area, { color: ca, weight: 2, dashArray: '6 5', fillOpacity: .05, interactive: false }).addTo(gDraft);
+  if (d.area.length) {
+    if (edit) addHandles(d.area, ca, (pts) => { d.area = pts; renderDraft(); touch(); });
+    else L.polygon(d.area, { color: ca, weight: 2, dashArray: '6 5', fillOpacity: .05, interactive: false }).addTo(gDraft);
   }
-  S.draft.nofly.forEach((nf, k) => {
-    if (edit) addHandles(nf, cn, (pts) => { S.draft.nofly[k] = pts; saveDraft(); renderDraft(); schedulePreview(); });
+  d.nofly.forEach((nf, k) => {
+    if (edit) addHandles(nf, cn, (pts) => { d.nofly[k] = pts; renderDraft(); touch(); });
     else L.polygon(nf, { color: cn, weight: 2, fillOpacity: .25, interactive: false }).addTo(gDraft);
   });
-  if (S.draw) {
-    const c = S.draw.kind === 'area' ? ca : cn;
-    if (S.draw.pts.length > 1) L.polyline(S.draw.pts, { color: c, weight: 2, interactive: false }).addTo(gDraft);
-    S.draw.pts.forEach((p, i) => {
-      const m = L.circleMarker(p, { radius: i === 0 ? 7 : 4, color: c, fillOpacity: 1, bubblingMouseEvents: false }).addTo(gDraft);
-      if (i === 0) m.on('click', () => S.draw && S.draw.pts.length >= 3 ? finishDraw(false) : S.draw.pts.push(p) && renderDraft());
+  const p = d.pending;
+  if (p && p.pts.length) {
+    const c = p.kind === 'area' ? ca : cn, drawing = S.tool?.k === 'draw';
+    if (p.pts.length > 1) L.polyline(p.pts, { color: c, weight: 2, dashArray: drawing ? null : '3 5', interactive: false }).addTo(gDraft);
+    p.pts.forEach((q, i) => {
+      const m = L.circleMarker(q, { radius: i === 0 ? 7 : 4, color: c, fillOpacity: 1, bubblingMouseEvents: false, interactive: drawing }).addTo(gDraft);
+      if (i === 0 && drawing) m.on('click', () => { if (p.pts.length >= 3) finishDraw(); });
     });
   }
-  // the list of shapes in this draft
   const rows = [];
-  if (S.draft.area.length) rows.push(`<div class="shape"><span class="sw area"></span><span>Survey area <span class="muted">· ${fmtHa(areaM2(S.draft.area))} · ${S.draft.area.length} corners</span></span>
+  if (p && p.pts.length && S.tool?.k !== 'draw') rows.push(`<div class="shape pend"><span class="sw ${p.kind === 'area' ? 'area' : 'nofly'}"></span>
+     <span>Unfinished ${p.kind === 'area' ? 'area' : 'no-fly zone'} <span class="muted">· ${p.pts.length} corner${p.pts.length === 1 ? '' : 's'}</span></span>
+     <span class="spacer"></span><button class="sm primary" data-shape="cont">Continue drawing</button><button class="ghost sm" data-shape="drop">Discard</button></div>`);
+  if (d.area.length) rows.push(`<div class="shape"><span class="sw area"></span><span>Survey area <span class="muted">· ${fmtHa(areaM2(d.area))} · ${d.area.length} corners</span></span>
      <span class="spacer"></span><button class="ghost sm" data-shape="zoom:a">Zoom</button><button class="ghost sm" data-shape="del:a">Delete</button></div>`);
-  S.draft.nofly.forEach((nf, k) => rows.push(`<div class="shape"><span class="sw nofly"></span><span>No-fly zone ${k + 1} <span class="muted">· ${fmtHa(areaM2(nf))}</span></span>
+  d.nofly.forEach((nf, k) => rows.push(`<div class="shape"><span class="sw nofly"></span><span>No-fly zone ${k + 1} <span class="muted">· ${fmtHa(areaM2(nf))}</span></span>
      <span class="spacer"></span><button class="ghost sm" data-shape="zoom:${k}">Zoom</button><button class="ghost sm" data-shape="del:${k}">Delete</button></div>`));
   $('shapeList').innerHTML = rows.join('');
-  $('drawArea').textContent = S.draft.area.length ? 'Redraw area' : 'Draw area';
-  $('drawInfo').textContent = !S.draft.area.length
-    ? (S.draft.nofly.length ? 'Now draw the survey area.' : 'Draw the survey area on the map. Add no-fly zones for anything the drones must avoid.')
-    : 'Drag a corner to move it, drag a mid-edge handle to add one, double-click a corner to delete it.';
+  $('drawArea').textContent = d.area.length ? 'Redraw area' : 'Draw area';
+  $('drawInfo').textContent = !d.area.length
+    ? (d.nofly.length ? 'Now draw the survey area.' : 'Click Draw area, then click the corners on the map.')
+    : edit ? 'Drag a corner to move it, drag a mid-edge handle to add one, double-click a corner to delete it.' : '';
 }
 
-/* preview: one live preview per draft, regenerated in place whenever the draft or settings change */
-function planRequest() {
-  const drones = [...$('dronePick').querySelectorAll('input:checked')].map(i => +i.value);
-  const params = {};
-  $('params').querySelectorAll('[data-p]').forEach(i => { params[i.dataset.p] = i.value === '' ? null : i.value; });
-  return { kind: S.kind, mission_type: $('missionType').value, params, area: S.draft.area, nofly: S.draft.nofly,
-           drones, name: $('planName').value.trim() };
-}
-function myPreview() {
-  const L_ = S.layers.find(l => l.id === S.previewId);
-  return L_ && L_.status === 'preview' ? L_ : null;
-}
+/* -- preview (read-only) --------------------------------------------------------------- */
+const gPreview = L.layerGroup().addTo(map);
 let previewTimer = null;
-function schedulePreview() {
-  if (!S.previewId || !$('autoPrev').checked) return;
-  clearTimeout(previewTimer);
-  previewTimer = setTimeout(() => makePlan(false, true), 500);
+function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(refreshPreview, 250); }
+function planReq() {
+  const d = S.draft;
+  return { kind: d.kind, mission_type: d.mission_type, params: { ...d.params }, area: d.area, nofly: d.nofly,
+           drones: d.drones, name: d.name.trim(), launch: d.launch };
 }
-$('makePlan').onclick = () => makePlan(false, false);
-async function makePlan(replace, auto) {
-  if (S.draw) finishDraw(true);
-  const req = planRequest();
-  if (S.draft.area.length < 3) return ($('planMsg').textContent = 'Draw an area first.');
-  if (!req.drones.length) return ($('planMsg').textContent = 'Pick at least one drone.');
-  if (S.previewId && !myPreview()) S.previewId = null;   // the old preview was uploaded or deleted: start a new plan
-  $('planMsg').textContent = auto ? 'Updating preview…' : 'Planning…';
-  const r = await rpc('plan', { ...req, replace, replace_layer: S.previewId });
-  if (r.conflict) {
-    $('planMsg').textContent = '';
-    if (auto) return ($('planMsg').textContent = 'Some drones are in another plan: press Generate preview.');
-    const names = S.layers.filter(l => r.conflict.includes(l.id)).map(l => `'${l.name}'`).join(', ');
-    return confirmBox(`Some of these drones are already in ${names}. Move them into this new plan? (The old plan keeps its other drones.)`,
-      () => makePlan(true, false), 'Move them');
-  }
-  if (!r.ok) { S.previewId = null; saveDraft(); renderPreview(); return ($('planMsg').textContent = r.error); }
-  const first = !S.previewId;
-  S.previewId = r.result.layer_id;
-  saveDraft();
-  $('planMsg').textContent = r.result.warnings.length ? `⚠ ${r.result.warnings.join(' · ')}` : '';
-  if (first && !auto) map.fitBounds(L.latLngBounds(S.draft.area).pad(.25));
-  renderPreview();
-  if (first) setTimeout(() => $('previewBox').scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 50);
+async function refreshPreview() {
+  const d = S.draft, rev = d.rev;
+  if (d.area.length < 3) { S.preview = null; drawPreview(); renderPreviewBox(); return; }
+  S.previewPending = rev;
+  renderPreviewBox(); dimPreview(true);
+  let r;
+  if (!d.drones.length) {
+    if (paramValue('lane_spacing') == null) { S.previewPending = 0; S.preview = { rev, none: true }; drawPreview(); renderPreviewBox(); return; }
+    r = await rpc('survey_grid', { area: d.area, nofly: d.nofly, spacing: paramValue('lane_spacing'), heading: paramValue('heading'), rev });
+  } else r = await rpc('plan_preview', { ...planReq(), rev });
+  if (rev !== S.draft.rev) return;                         // a newer edit is on its way
+  S.previewPending = 0;
+  if (!r.ok) S.preview = { ...(S.preview || {}), rev, error: r.error };
+  else S.preview = d.drones.length ? { rev, layer: r.result.layer } : { rev, grid: r.result };
+  drawPreview(); renderPreviewBox();
 }
-function discardPreview() {
-  const L_ = myPreview();
-  if (L_) call('delete_layer', { layer_id: L_.id });
-  S.previewId = null; saveDraft(); renderPreview();
+function dimPreview(on) { $('map').classList.toggle('preview-stale', on); }
+function drawPreview() {
+  gPreview.clearLayers();
+  dimPreview(false);
+  const p = S.preview;
+  if (!p || p.error && !p.grid && !p.layer) return;
+  if (p.grid) {
+    const ink = cssv('--map-area');
+    for (const [a, b] of p.grid.lanes) {
+      L.polyline([a, b], { color: '#000', weight: 4, opacity: .35, interactive: false }).addTo(gPreview);
+      L.polyline([a, b], { color: ink, weight: 2, opacity: .95, interactive: false }).addTo(gPreview);
+    }
+  } else if (p.layer) drawPlanPaths(p.layer, gPreview, true);
+  if (p.error) dimPreview(true);
 }
-function renderPreview() {
-  const box = $('previewBox'), L_ = myPreview();
-  $('makePlan').textContent = L_ ? 'Regenerate preview' : 'Generate preview';
+function stateLine() {
+  const d = S.draft, p = S.preview;
+  if (d.area.length < 3) return ['Draw the survey area to see its lanes.', ''];
+  if (S.previewPending) return ['Updating…', 'busy'];
+  if (!p) return ['', ''];
+  if (p.error) return [`Can't plan this yet: ${p.error}`, 'bad'];
+  if (p.none) return ['Choose drones to see the routes.', ''];
+  if (p.grid) return [`Grid preview · ${p.grid.count} lanes · ${paramValue('lane_spacing')} m spacing · ${p.grid.auto_heading ? 'auto ' : ''}${p.grid.heading}°. Choose drones to divide the work.`, ''];
+  return ['', 'ok'];
+}
+function saveBlocker() {
+  const d = S.draft, p = S.preview;
+  if (d.area.length < 3) return 'Draw the area first';
+  if (!d.drones.length) return 'Choose at least one drone';
+  if (S.previewPending || !p || p.rev !== d.rev) return 'Waiting for the preview';
+  if (p.error) return p.error;
+  if (!p.layer) return 'Waiting for the preview';
+  const busy = (p.layer.clash || []).find(c => c.status !== 'saved');
+  if (busy) return `${busy.drones.map(id => 'Drone ' + id).join(', ')} ${busy.drones.length > 1 ? 'are' : 'is'} ${busy.status} in '${busy.name}'`;
+  return '';
+}
+function renderPreviewBox() {
+  const [txt, cls] = stateLine();
+  $('planState').textContent = txt;
+  $('planState').className = 'hint state ' + cls;
+  const block = saveBlocker();
+  $('savePlan').disabled = !!block || S.saving;
+  $('savePlan').dataset.tip = block ? `Save plan|${block}.` : 'Save plan|Adds this plan to Plans exactly as shown. Nothing is sent to the drones until you press Upload there.';
+  $('discardDraft').hidden = !draftHasWork();
+  const box = $('previewBox'), p = S.preview;
+  const L_ = p && p.layer;
   if (!L_) { box.hidden = true; return; }
   box.hidden = false;
+  box.classList.toggle('stale', !!(S.previewPending || p.error || p.rev !== S.draft.rev));
   const st = Object.values(L_.stats);
   const lanes = st.reduce((a, s) => a + (s.lanes || 0), 0), dist = st.reduce((a, s) => a + (s.length_m || 0), 0);
   const longest = st.reduce((a, s) => Math.max(a, s.est_time_s || 0), 0);
@@ -668,26 +850,44 @@ function renderPreview() {
     return `<tr><td><span class="dot" style="background:${color(id)}"></span> ${esc(S.byId[id]?.name || 'Drone ' + id)}</td>
       <td>${s.lanes ?? 0}</td><td>${((s.length_m || 0) / 1000).toFixed(2)} km</td><td>${fmtT(s.est_time_s || 0)}</td></tr>`;
   }).join('');
+  const clash = (L_.clash || []).filter(c => c.status === 'saved')
+    .map(c => `${c.drones.map(id => 'Drone ' + id).join(', ')} ${c.drones.length > 1 ? 'are' : 'is'} in '${esc(c.name)}': saving moves ${c.drones.length > 1 ? 'them' : 'it'} here.`);
   box.innerHTML = `<div class="stats">
       <div><b>${fmtHa(areaM2(L_.area))}</b><span>area</span></div><div><b>${lanes}</b><span>lanes</span></div>
       <div><b>${(dist / 1000).toFixed(2)} km</b><span>total path</span></div><div><b>${fmtT(longest)}</b><span>longest flight</span></div></div>
     <table class="fmtable"><tr><th>Drone</th><th>Lanes</th><th>Path</th><th>Time</th></tr>${per}</table>
-    ${L_.warnings.length ? `<div class="warnbox">⚠ ${L_.warnings.map(esc).join('<br>⚠ ')}</div>` : ''}
-    <p class="hint">Solid lines are the survey lanes, arrows show the direction, dashed lines are the flights to and from the area.</p>
-    <div class="row"><button class="primary" id="savePlan">Save plan</button><button id="discardPlan">Discard</button></div>`;
-  $('savePlan').onclick = () => {
-    const name = L_.name;
-    S.previewId = null; S.draft = { area: [], nofly: [] }; saveDraft(); renderDraft(); renderPreview();
-    $('planName').value = ''; $('planMsg').textContent = '';
-    addEvent({ level: 'info', text: `Saved '${name}'. Upload it, then Launch, from Plans.`, t: Date.now() / 1000 });
-    document.querySelector('.tab[data-tab="layers"]').click();
-  };
-  $('discardPlan').onclick = discardPreview;
+    <p class="hint">Heading ${Math.round(L_.heading)}° · ${esc(launchText(L_.launch || {}, L_.drones.length))}</p>
+    ${clash.length ? `<div class="warnbox">${clash.join('<br>')}</div>` : ''}
+    ${L_.warnings.length ? `<div class="warnbox">⚠ ${L_.warnings.map(esc).join('<br>⚠ ')}</div>` : ''}`;
 }
-$('params').addEventListener('input', schedulePreview);
-$('dronePick').addEventListener('change', schedulePreview);
-$('missionType').addEventListener('change', schedulePreview);
-$('autoPrev').onchange = schedulePreview;
+$('savePlan').onclick = () => savePlan(false);
+async function savePlan(replace) {
+  if (saveBlocker() || S.saving) return;
+  const rev = S.draft.rev, req = planReq();
+  S.saving = true; renderPreviewBox();
+  const r = await rpc('plan_save', { ...req, rev, replace });
+  S.saving = false;
+  if (r.conflict) {
+    renderPreviewBox();
+    const names = S.layers.filter(l => r.conflict.includes(l.id)).map(l => `'${l.name}'`).join(', ');
+    return confirmBox(`Some of these drones are in ${names}. Move them into this plan? ${names} keeps its other drones and needs re-splitting before upload.`,
+      () => { if (S.draft.rev === rev) savePlan(true); }, 'Move them');
+  }
+  if (!r.ok) { $('planMsg').textContent = `Not saved: ${r.error}`; renderPreviewBox(); return; }
+  const name = req.name || 'plan';
+  const keep = { kind: S.draft.kind, mission_type: S.draft.mission_type };
+  S.draft = newDraft(keep); S.preview = null; saveDraft();
+  applyDraftToForm(); drawPreview();
+  $('planMsg').textContent = '';
+  S.focusPlan = r.result.layer_id;
+  document.querySelector('.tab[data-tab="layers"]').click();
+}
+$('discardDraft').onclick = () => confirmBox('Discard this draft? The area, settings and drone choice are cleared.', () => {
+  const keep = { kind: S.draft.kind, mission_type: S.draft.mission_type };
+  S.draft = newDraft(keep); S.preview = null; setTool(null); saveDraft(); applyDraftToForm(); drawPreview();
+  $('planMsg').textContent = '';
+}, 'Discard');
+
 
 /* ------------------------------------------------------------------ layers */
 function bearingDeg(a, b) {
@@ -701,37 +901,49 @@ function arrowIcon(deg, c) {
 function pinIcon(txt, c) {
   return L.divIcon({ className: 'wp-pin', iconSize: [18, 18], iconAnchor: [9, 9], html: `<span style="background:${c}">${txt}</span>` });
 }
+/* one plan's cells and routes. Solid = a survey lane (both ends on the same lane), dashed = to/from
+   the area, dotted = turns and connectors between lanes. */
+function drawPlanPaths(L_, grp, isPreview) {
+  const nLanes = Object.values(L_.stats).reduce((x, s) => x + (s.lanes || 0), 0);
+  const arrows = nLanes <= 600;
+  for (const [id, rings] of Object.entries(L_.cells)) {
+    for (const r of rings) L.polygon(r, { color: color(+id), weight: 1, fillOpacity: isPreview ? .18 : .14, interactive: false }).addTo(grp);
+  }
+  for (const [id, items] of Object.entries(L_.missions)) {
+    const c = color(+id);
+    const v = S.byId[+id];
+    let prev = v && v.home ? v.home : null, prevIt = null, first = true;
+    for (const it of items) {
+      if (![16, 19, 21].includes(it.command)) continue;
+      const p = [it.lat, it.lon];
+      if (prev && (prev[0] !== p[0] || prev[1] !== p[1])) {
+        const lane = it.kind === 'lane' && prevIt && prevIt.kind === 'lane' && prevIt.lane === it.lane;
+        const turn = !lane && (it.kind === 'connector' || (it.kind === 'lane' && prevIt && ['lane', 'connector'].includes(prevIt.kind)));
+        if (lane) {
+          L.polyline([prev, p], { color: '#000', weight: 5, opacity: .35, interactive: false }).addTo(grp);
+          L.polyline([prev, p], { color: c, weight: 3, opacity: 1, interactive: false }).addTo(grp);
+          if (arrows) L.marker([(prev[0] + p[0]) / 2, (prev[1] + p[1]) / 2], { icon: arrowIcon(bearingDeg(prev, p), c), interactive: false, keyboard: false }).addTo(grp);
+        } else {
+          L.polyline([prev, p], turn ? { color: c, weight: 1.5, opacity: .9, dashArray: '1 4', interactive: false }
+                                     : { color: c, weight: 1.5, opacity: .8, dashArray: '4 6', interactive: false }).addTo(grp);
+        }
+        if (lane && first) {
+          L.marker(prev, { icon: pinIcon('S', c), interactive: false, keyboard: false }).addTo(grp);
+          first = false;
+        }
+      }
+      prev = p; prevIt = it;
+    }
+  }
+}
 function drawLayers() {
   gLayers.clearLayers();
   const fences = $('showFences').checked;
-  const shown = S.layers.filter(l => l.visible && l.status !== 'done');
-  const laneCount = shown.reduce((a, l) => a + Object.values(l.stats).reduce((x, s) => x + (s.lanes || 0), 0), 0);
-  const arrows = laneCount <= 600;               // keep the map light with very large fleets
-  for (const L_ of shown) {
-    const isPrev = L_.id === S.previewId && L_.status === 'preview';
-    if (!isPrev) L.polygon(L_.area, { color: cssv('--map-area'), weight: 1.5, dashArray: '5 6', fill: false, interactive: false }).addTo(gLayers);
-    if (!isPrev) for (const nf of L_.nofly) L.polygon(nf, { color: cssv('--map-nofly'), weight: 2, fillOpacity: .25, interactive: false }).addTo(gLayers);
-    for (const [id, rings] of Object.entries(L_.cells)) {
-      for (const r of rings) L.polygon(r, { color: color(+id), weight: 1, fillOpacity: .14, interactive: false }).addTo(gLayers);
-    }
-    for (const [id, items] of Object.entries(L_.missions)) {
-      const c = color(+id);
-      const v = S.byId[+id];
-      let prev = v && v.home ? v.home : null, firstLane = true;
-      for (const it of items) {
-        if (it.command !== 16 && it.command !== 21) continue;
-        const p = [it.lat, it.lon];
-        if (prev && (prev[0] !== p[0] || prev[1] !== p[1])) {
-          const lane = it.kind === 'lane';
-          if (lane) L.polyline([prev, p], { color: '#000', weight: 5, opacity: .35, interactive: false }).addTo(gLayers);
-          L.polyline([prev, p], lane ? { color: c, weight: 3, opacity: 1, interactive: false }
-                                     : { color: c, weight: 1.5, opacity: .85, dashArray: '4 6', interactive: false }).addTo(gLayers);
-          if (lane && arrows) L.marker([(prev[0] + p[0]) / 2, (prev[1] + p[1]) / 2], { icon: arrowIcon(bearingDeg(prev, p), c), interactive: false, keyboard: false }).addTo(gLayers);
-        }
-        if (it.kind === 'lane' && firstLane) { L.marker(p, { icon: pinIcon('S', c), interactive: false, keyboard: false, title: 'Survey start' }).addTo(gLayers); firstLane = false; }
-        prev = p;
-      }
-    }
+  for (const L_ of S.layers) {
+    if (!L_.visible || L_.status === 'done') continue;
+    L.polygon(L_.area, { color: cssv('--map-area'), weight: 1.5, dashArray: '5 6', fill: false, interactive: false }).addTo(gLayers);
+    for (const nf of L_.nofly) L.polygon(nf, { color: cssv('--map-nofly'), weight: 2, fillOpacity: .25, interactive: false }).addTo(gLayers);
+    drawPlanPaths(L_, gLayers, false);
     if (fences) for (const f of Object.values(L_.fences)) {
       L.polygon(f.inclusion, { color: cssv('--map-fence'), weight: 1, dashArray: '2 4', fill: false, interactive: false }).addTo(gLayers);
     }
@@ -773,20 +985,30 @@ function renderLayers() {
     const btn = (act, label, cls = '', dis = false) => `<button class="sm ${cls}" data-l="${L_.id}" data-a="${act}" ${dis ? 'disabled' : ''}>${label}</button>`;
     return `<div class="layer ${L_.visible ? '' : 'hidden'}">
       <div class="top"><div><div class="nm">${esc(L_.name)}</div>
-        <div class="muted" style="font-size:12px">${L_.kind === 'split' ? 'Area split' : 'One drone'} · ${esc(L_.mission_type)} · ${esc(p.altitude)} m · ${esc(p.speed)} m/s · lanes ${esc(p.lane_spacing)} m</div></div>
-        <span class="status ${L_.status}">${esc(L_.status)}</span></div>
+        <div class="muted" style="font-size:12px">${L_.kind === 'split' ? 'Split survey' : 'Single drone'} · ${esc(L_.mission_type)} · ${esc(p.altitude)} m · ${esc(p.speed)} m/s · lanes ${esc(p.lane_spacing)} m</div></div>
+        <span class="status ${L_.status}">${esc({saved:'Saved',uploaded:'Uploaded',running:'Running',done:'Completed'}[L_.status] || L_.status)}</span></div>
       <div class="dl">${drones}</div>
       <div class="muted" style="font-size:12px">Longest flight about ${fmtT(total)}</div>
       ${L_.warnings.length ? `<div class="warnbox">⚠ ${L_.warnings.map(esc).join('<br>⚠ ')}</div>` : ''}
       <div class="row" style="margin-top:8px">
         ${btn('zoom', 'Zoom')}${btn('vis', L_.visible ? 'Hide' : 'Show')}
         ${L_.status === 'running' ? btn('abort', 'Stop: RTL', 'danger') : ''}
-        ${['preview', 'uploaded'].includes(L_.status) ? btn('upload', L_.status === 'uploaded' ? 'Re-upload' : 'Upload') : ''}
+        ${['saved', 'uploaded'].includes(L_.status) ? btn('upload', L_.status === 'uploaded' ? 'Re-upload' : 'Upload') : ''}
         ${L_.status === 'uploaded' ? btn('launch', 'Launch', 'primary') : ''}
         ${L_.status !== 'running' ? btn('delete', 'Delete') : ''}
       </div></div>`;
   }).join('');
   updateProgress();
+}
+function launchConfirmText(L_) {
+  const n = L_.drones.length, lo = L_.launch || {};
+  const who = n === 1 ? `Drone ${L_.drones[0]} takes off` : `${n} drones take off`;
+  let how = '';
+  if (n > 1) how = lo.takeoff === 'waves' ? ` in waves of ${lo.wave_size}, ${lo.wave_gap_s} s apart`
+    : lo.takeoff === 'distance' ? `, each once the previous one is ${lo.clear_m} m clear` : `, ${lo.gap_s} s apart`;
+  const land = lo.landing === 'queue' ? ' They land one at a time, in arrival order.'
+    : lo.landing === 'battery' ? ' They land one at a time, lowest battery first.' : ' Each lands as soon as it finishes.';
+  return `Launch '${L_.name}': ${who}${how} and fly ${n === 1 ? 'its mission' : 'their missions'}.${n > 1 ? land : ''} The area must be clear.`;
 }
 function updateProgress() {
   for (const L_ of S.layers) {
@@ -811,8 +1033,7 @@ $('layers').addEventListener('click', async (e) => {
   else if (a === 'vis') call('set_visible', { layer_id: L_.id, visible: !L_.visible });
   else if (a === 'delete') confirmBox(`Delete plan '${L_.name}'?`, () => call('delete_layer', { layer_id: L_.id }), 'Delete');
   else if (a === 'upload') { b.disabled = true; b.textContent = 'Uploading…'; await call('upload', { layer_id: L_.id, fences: true }); }
-  else if (a === 'launch') confirmBox(`Launch '${L_.name}': ${L_.drones.length} drone(s) take off 4 s apart and fly their missions. The area must be clear.`,
-    () => call('launch', { layer_id: L_.id, stagger: 4 }), 'Launch');
+  else if (a === 'launch') confirmBox(launchConfirmText(L_), () => call('launch', { layer_id: L_.id }), 'Launch');
   else if (a === 'abort') confirmBox(`Stop '${L_.name}' and send its drones home (RTL)?`, () => call('abort', { layer_id: L_.id }), 'Stop and RTL');
 });
 
@@ -902,27 +1123,29 @@ function report(r, what) {
     text: `${what}: skipped ${sk.map(([s, why]) => `${S.byId[s]?.name || 'Drone ' + s} (${why})`).join(', ')}` });
 }
 $('btnTakeoff').onclick = () => {
-  const alt = +$('toAlt').value;
-  confirmBox(`Take off ${scopeLabel()} to ${alt} m? Each drone is switched to GUIDED, armed and climbs. Clear the props.`,
-    async () => report(await call('takeoff', { scope: scope(), alt }), 'Take off'), 'Take off');
+  const alt = +$('toAlt').value, t = target();
+  if (!needTarget(t, 'Take off')) return;
+  confirmBox(`Take off to ${alt} m: ${t.label}. Each drone is switched to GUIDED, armed and climbs. Clear the props.`,
+    async () => report(await call('takeoff', { scope: t.scope, alt }), 'Take off'), 'Take off');
 };
-$('btnMode').onclick = async () => report(await call('scope_mode', { scope: scope(), mode: $('flyMode').value }), 'Set mode');
-$('btnDisarm').onclick = async () => report(await call('disarm', { scope: scope() }), 'Disarm');
+$('btnMode').onclick = async () => { const t = target(); if (needTarget(t, 'Set mode')) report(await call('scope_mode', { scope: t.scope, mode: $('flyMode').value }), 'Set mode'); };
+$('btnDisarm').onclick = async () => { const t = target(); if (needTarget(t, 'Disarm')) report(await call('disarm', { scope: t.scope }), 'Disarm'); };
 $('btnFlyHere').onclick = () => {
-  S.flyHere = !S.flyHere;
-  $('btnFlyHere').classList.toggle('primary', S.flyHere);
-  $('btnFlyHere').textContent = S.flyHere ? 'Click the map… (Esc to cancel)' : 'Fly here…';
-  map.getContainer().classList.toggle('fly-cursor', S.flyHere);
+  if (S.tool?.k === 'flyhere') return setTool(null);
+  if (!needTarget(target(), 'Fly here')) return;
+  setTool({ k: 'flyhere' });
 };
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.flyHere) $('btnFlyHere').click(); });
 let flyMark = null;
-async function flyHereClick(ll) {
-  $('btnFlyHere').click();
-  const alt = $('flyAlt').value;
+function flyHereClick(ll) {
+  const alt = $('flyAlt').value, t = target();
+  if (!needTarget(t, 'Fly here')) return;
   if (flyMark) map.removeLayer(flyMark);
   flyMark = L.circleMarker(ll, { radius: 7, color: cssv('--accent'), weight: 2, fillOpacity: .15 }).addTo(map);
-  setTimeout(() => { if (flyMark) { map.removeLayer(flyMark); flyMark = null; } }, 15000);
-  report(await call('fly_to', { scope: scope(), lat: ll.lat, lon: ll.lng, alt: alt === '' ? null : +alt }), 'Fly here');
+  const clear = () => { if (flyMark) { map.removeLayer(flyMark); flyMark = null; } };
+  confirmBox(`Fly here${alt === '' ? '' : ` at ${alt} m`}: ${t.label}?`, async () => {
+    setTimeout(clear, 15000);
+    report(await call('fly_to', { scope: t.scope, lat: ll.lat, lon: ll.lng, alt: alt === '' ? null : +alt }), 'Fly here');
+  }, 'Fly here', clear);
 }
 
 /* ------------------------------------------------------------------ swarm: formation editor */
@@ -939,10 +1162,10 @@ function renderBehParams() {
   $('behDesc').textContent = b.description;
   $('behParams').innerHTML = '<div class="pgrid">' + b.params.map(p => {
     const lab = `${esc(p.label)}${p.unit ? ` (${esc(p.unit)})` : ''}`;
-    if (p.type === 'bool') return `<label class="chk" title="${esc(p.help)}"><input type="checkbox" data-bp="${esc(p.name)}" ${p.default ? 'checked' : ''}> ${lab}</label>`;
+    if (p.type === 'bool') return `<label class="chk" data-tip="${esc(p.label)}|${esc(p.help)}"><input type="checkbox" data-bp="${esc(p.name)}" ${p.default ? 'checked' : ''}> ${lab}</label>`;
     if (p.type === 'str' && (p.help || '').includes(' | '))
       return `<label>${lab}<select data-bp="${esc(p.name)}">${p.help.split(' | ').map(o => `<option ${o === p.default ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
-    return `<label title="${esc(p.help)}">${lab}<input data-bp="${esc(p.name)}" type="${p.type === 'float' || p.type === 'int' ? 'number' : 'text'}" step="any" value="${p.default ?? ''}"></label>`;
+    return `<label data-tip="${esc(p.label)}|${esc(p.help)}">${lab}<input data-bp="${esc(p.name)}" type="${p.type === 'float' || p.type === 'int' ? 'number' : 'text'}" step="any" value="${p.default ?? ''}"></label>`;
   }).join('') + '</div>';
 }
 function behParams() {
@@ -1154,4 +1377,39 @@ $('connAdd').onclick = async () => {
   if (r.ok) refreshConn();
 };
 window.swarmctl = { S, map, markers, $ };   // for automated UI tests and the browser console
+
+/* ------------------------------------------------------------------ hover tips
+   Any element with data-tip="Title|Body" explains itself after a short hover. Off with the
+   Tips box in the footer (remembered). Tips never cover the control and never take clicks. */
+(() => {
+  const tip = $('tip'), box = $('tipsOn');
+  let on = true, timer = null, cur = null;
+  try { on = localStorage.getItem('swarmctl.tips') !== '0'; } catch (e) {}
+  box.checked = on;
+  box.onchange = () => { on = box.checked; try { localStorage.setItem('swarmctl.tips', on ? '1' : '0'); } catch (e) {} hide(); };
+  function hide() { clearTimeout(timer); timer = null; cur = null; tip.hidden = true; }
+  function show(el) {
+    const [t, ...rest] = el.dataset.tip.split('|');
+    const body = rest.join('|');
+    tip.querySelector('b').textContent = body ? t : '';
+    tip.querySelector('span').textContent = body || t;
+    tip.hidden = false;
+    const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    let x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8);
+    let y = r.bottom + 8;
+    if (y + h > innerHeight - 8) y = r.top - h - 8;
+    tip.style.left = x + 'px'; tip.style.top = Math.max(8, y) + 'px';
+  }
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('[data-tip]');
+    if (el === cur) return;
+    hide();
+    if (!el || (!on && el.id !== 'tipsOn' && !el.querySelector('#tipsOn'))) return;
+    cur = el;
+    timer = setTimeout(() => { if (cur === el && document.contains(el)) show(el); }, 450);
+  });
+  document.addEventListener('mousedown', hide, true);
+  document.addEventListener('keydown', hide, true);
+  document.addEventListener('scroll', hide, true);
+})();
 }

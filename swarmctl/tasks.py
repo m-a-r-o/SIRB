@@ -14,10 +14,12 @@ from shapely.geometry import Polygon
 from . import planner as P
 from .geo import distance_m
 from .missions import REGISTRY
+import time
+
 from .vehicle import AUTO, GUIDED, LAND, RTL
 
 FENCE_PARAMS = {"FENCE_TYPE": 4, "FENCE_ACTION": 1, "FENCE_ENABLE": 1}   # polygon fence, RTL/land on breach
-ACTIVE = ("preview", "uploaded", "running")
+ACTIVE = ("saved", "uploaded", "running")
 
 
 MAX_REACH_M = 10_000  # refuse plans whose area is further than this from a drone's home
@@ -32,7 +34,10 @@ class PlanConflict(Exception):
 def _layer_from_dict(d: dict) -> P.Layer:
     L = P.Layer(id=d["id"], name=d["name"], kind=d["kind"], mission_type=d["mission_type"], params=d["params"],
                 area=[tuple(p) for p in d["area"]], nofly=[[tuple(p) for p in nf] for nf in d["nofly"]],
-                drones=d["drones"], heading=d["heading"], visible=d.get("visible", True), status=d.get("status", "preview"))
+                drones=d["drones"], heading=d["heading"], visible=d.get("visible", True), status=d.get("status", "saved"))
+    if L.status == "preview":          # older versions stored unsaved previews as plans
+        L.status = "saved"
+    L.launch = P.launch_options(d.get("launch"))
     L.cells = {int(k): v for k, v in d["cells"].items()}
     L.missions = {int(k): [P.MissionItem(**i) for i in v] for k, v in d["missions"].items()}
     L.fences = {int(k): v for k, v in d["fences"].items()}
@@ -62,7 +67,7 @@ def fence_tuples(fence: dict) -> list[tuple]:
 def _same(a: tuple, b: tuple) -> bool:
     if a[1] != b[1]:
         return False
-    if a[1] in (P.NAV_WAYPOINT, P.NAV_LAND, P.FENCE_INCLUSION, P.FENCE_EXCLUSION):
+    if a[1] in (P.NAV_WAYPOINT, P.NAV_LAND, P.NAV_LOITER_TIME, P.FENCE_INCLUSION, P.FENCE_EXCLUSION):
         return abs(a[6] - b[6]) <= 1 and abs(a[7] - b[7]) <= 1 and abs(a[8] - b[8]) < 0.05
     return True
 
@@ -84,6 +89,7 @@ class TaskEngine:
             except Exception as e:  # stale file from an older version
                 core.event("warn", f"Skipped a saved plan: {e}")
         self._launchers: dict[int, asyncio.Task] = {}
+        self._landq: dict[str, dict] = {}       # layer id -> landing queue state
 
     async def start(self):
         self.core._tasks.append(asyncio.create_task(self._loop()))
@@ -102,12 +108,19 @@ class TaskEngine:
         return self.transit_base + (k % self.transit_levels) * self.transit_step
 
     # ------------------------------------------------------------- planning
-    def plan(self, *, kind: str, mission_type: str, params: dict, area, nofly, drones: list[int],
-             name: str = "", replace: bool = False) -> P.Layer:
+    def compute(self, *, kind: str, mission_type: str, params: dict, area, nofly, drones: list[int],
+                name: str = "", launch: dict | None = None) -> tuple[P.Layer, list[P.Layer]]:
+        """Plan a layer without storing anything or touching any drone. Returns the layer and
+        the saved plans that already hold some of these drones."""
         if mission_type not in REGISTRY:
             raise ValueError(f"Unknown mission type {mission_type}")
         mission = REGISTRY[mission_type](**params)
-        centre = list(Polygon(area).centroid.coords)[0] if len(area) >= 3 else (0.0, 0.0)
+        opts = P.launch_options(launch)
+        if len(area) < 3:
+            raise ValueError("Draw the area first")
+        if not drones:
+            raise ValueError("Pick at least one drone")
+        centre = list(Polygon(area).centroid.coords)[0]
         infos = []
         for s in drones:
             v = self.core.vehicles.get(int(s))
@@ -122,27 +135,43 @@ class TaskEngine:
                                  f"(limit {MAX_REACH_M / 1000:.0f} km). Draw it near the drones.")
             infos.append(P.DroneInfo(int(s), home, weight=float(v.profile.get("endurance_min") or 1.0),
                                      transit_alt=self.transit_alt(int(s)), profile=v.profile))
-
-        clash = [L for L in self.layers.values() if L.status in ACTIVE and set(L.drones) & {d.sysid for d in infos}]
-        if clash:
-            busy = [L for L in clash if L.status != "preview"]
-            if busy:
-                raise ValueError(f"Drone(s) already flying or uploaded in '{busy[0].name}'")
-            if not replace:
-                raise PlanConflict("Some of these drones are already in another plan", [L.id for L in clash])
-            for L in clash:
-                self._remove_drones(L, {d.sysid for d in infos})
-
         L = P.plan_layer(kind=kind, mission=mission, params=mission.values(), area=area, nofly=nofly,
                          drones=infos, name=name)
+        L.launch = opts
+        if opts["landing"] != "finish":
+            # long enough for every other drone of the plan to land first (about a minute each)
+            P.add_land_holds(L, min(900.0, max(120.0, 75.0 * len(infos))))
         self._check(L)
+        ids = {d.sysid for d in infos}
+        clash = [O for O in self.layers.values() if O.status in ACTIVE and set(O.drones) & ids]
+        return L, clash
+
+    def preview(self, **req) -> dict:
+        """Read-only: the plan as it would be saved, for the editor. Nothing is stored."""
+        L, clash = self.compute(**req)
+        d = L.to_dict()
+        d["clash"] = [{"id": O.id, "name": O.name, "status": O.status, "drones": sorted(set(O.drones) & set(L.drones))}
+                      for O in clash]
+        return d
+
+    def plan(self, *, replace: bool = False, **req) -> P.Layer:
+        """Save a plan: re-plan from the request (never from an older preview), then store it once."""
+        L, clash = self.compute(**req)
+        busy = [O for O in clash if O.status != "saved"]
+        if busy:
+            raise ValueError(f"Drone(s) {', '.join(map(str, sorted(set(busy[0].drones) & set(L.drones))))} "
+                             f"are already uploaded or flying in '{busy[0].name}'")
+        if clash and not replace:
+            raise PlanConflict("Some of these drones are already in another plan", [O.id for O in clash])
+        for O in clash:                       # only now, with the new plan valid, change the others
+            self._remove_drones(O, set(L.drones))
         self.layers[L.id] = L
         for s in L.drones:
             v = self.core.vehicles[s]
             if not v.task:
                 v.task_state = "assigned"
         self._changed()
-        self.core.event("info", f"Planned '{L.name}': {len(L.drones)} drone(s), {sum(s['lanes'] for s in L.stats.values())} lanes")
+        self.core.event("info", f"Saved '{L.name}': {len(L.drones)} drone(s), {sum(s['lanes'] for s in L.stats.values())} lanes")
         return L
 
     def _remove_drones(self, L: P.Layer, sysids: set[int]):
@@ -166,8 +195,12 @@ class TaskEngine:
                 home = (v.home or (v.lat, v.lon)) if v else items[0].lat
                 paths[s] = P.path_of(items, home)
         new.warnings = [w for w in new.warnings if "come within" not in w and "overlap" not in w]
-        new.warnings += [w for w in P.separation_check(paths, speed=float(new.params.get("speed") or 8))
-                         if any(f"{s}" in w for s in new.drones)]
+        speed = float(new.params.get("speed") or 5)
+        opts = new.launch or P.launch_options(None)
+        starts = P.launch_offsets(new.drones, opts, speed, {s: self.transit_alt(s) for s in new.drones})
+        new.warnings += [w for w in P.separation_check(paths, speed=speed, starts=starts,
+                                                       landing_queued=opts["landing"] != "finish")
+                         if any(f" {s} " in f" {w.replace(',', ' ')} " for s in new.drones)]
         a = Polygon(new.area)
         for L in self.layers.values():
             if L.id != new.id and L.status in ACTIVE and len(L.area) >= 3 and a.intersects(Polygon(L.area)):
@@ -238,25 +271,58 @@ class TaskEngine:
         return results
 
     # ------------------------------------------------------------- flying
-    async def launch(self, layer_id: str, stagger_s: float = 4.0) -> dict:
+    async def launch(self, layer_id: str, stagger_s: float | None = None) -> dict:
         L = self.layers[layer_id]
         if L.status != "uploaded":
             raise ValueError("Upload and verify the plan first")
+        o = dict(L.launch or P.launch_options(None))
+        if stagger_s is not None:                 # explicit gap (tests, scripts)
+            o.update(takeoff="gap", gap_s=float(stagger_s))
         L.status = "running"
+        self._landq.pop(L.id, None)
         self._changed()
-        for k, s in enumerate(L.drones):
-            self._launchers[s] = asyncio.create_task(self._launch_one(L, s, k * stagger_s))
-        self.core.event("info", f"Launching '{L.name}': {len(L.drones)} drones, {stagger_s:.0f} s apart")
+        order = list(L.drones)
+        for k, s in enumerate(order):
+            if o["takeoff"] == "waves":
+                delay, after = (k // o["wave_size"]) * o["wave_gap_s"], None
+            elif o["takeoff"] == "distance":
+                delay, after = 0.0, (order[k - 1] if k else None)
+            else:
+                delay, after = k * o["gap_s"], None
+            self._launchers[s] = asyncio.create_task(self._launch_one(L, s, delay, after, o["clear_m"]))
+        how = {"gap": f"{o['gap_s']:g} s apart", "waves": f"in waves of {o['wave_size']}, {o['wave_gap_s']:g} s apart",
+               "distance": f"each once the previous one is {o['clear_m']:g} m clear"}[o["takeoff"]]
+        land = {"finish": "landing as they finish", "queue": "landing one at a time",
+                "battery": "landing one at a time, lowest battery first"}[o["landing"]]
+        self.core.event("info", f"Launching '{L.name}': {len(order)} drone(s) {how}, {land}" if len(order) > 1
+                        else f"Launching '{L.name}'")
         return {"ok": True}
 
-    async def _launch_one(self, L: P.Layer, s: int, delay: float):
-        v = self.core.vehicles[s]
-        await asyncio.sleep(delay)
-        while v.paused:                       # paused before take-off: stay on the ground
+    async def _wait_clear(self, s: int, prev: int, clear_m: float):
+        """Distance-based take-off: wait until the previous drone has flown clear_m from this drone's
+        launch spot (or dropped out). Raises after 5 minutes."""
+        v, p = self.core.vehicles[s], self.core.vehicles.get(prev)
+        home = v.home or (v.lat, v.lon)
+        end = time.monotonic() + 300
+        while time.monotonic() < end:
+            if p is None or p.excluded or p.task != v.task or p.task_state == "landed":
+                return
+            if p.airborne and p.lat is not None and distance_m(home[0], home[1], p.lat, p.lon) >= clear_m:
+                return
             await asyncio.sleep(0.5)
-        if v.excluded:
-            return
+        raise RuntimeError(f"drone {prev} never got {clear_m:g} m clear of this launch spot")
+
+    async def _launch_one(self, L: P.Layer, s: int, delay: float, after: int | None = None, clear_m: float = 15.0):
+        v = self.core.vehicles[s]
         try:
+            await asyncio.sleep(delay)
+            if after is not None:
+                v.task_state = "waiting to take off"
+                await self._wait_clear(s, after, clear_m)
+            while v.paused:                       # paused before take-off: stay on the ground
+                await asyncio.sleep(0.5)
+            if v.excluded:
+                return
             # enabling the fence makes ArduPilot re-check its position estimate: wait for pre-arm
             for n in range(180):
                 if v.prearm_ok or (v.prearm_ok is None and n > 10):   # None: autopilot doesn't report it
@@ -296,6 +362,43 @@ class TaskEngine:
             if v.armed and not v.airborne:
                 await self.core.arm(s, False)
 
+    async def _landing_queue(self, L: P.Layer):
+        """Queued landing. Each mission holds (LOITER_TIME) at its transit height above its own landing
+        spot. One drone at a time is released by setting its current item to the LAND that follows;
+        the next is released once that one has disarmed. Order: first to arrive, or lowest battery."""
+        o = L.launch or P.launch_options(None)
+        if o["landing"] == "finish":
+            return
+        q = self._landq.setdefault(L.id, {"landing": set(), "waiting": {}})
+        for s in L.drones:
+            v = self.core.vehicles.get(s)
+            items = L.missions.get(s, [])
+            hold = next((n for n, it in enumerate(items, 1) if it.kind == "land_hold"), None)
+            if v is None or hold is None or v.task != L.id or v.excluded:
+                q["landing"].discard(s)
+                q["waiting"].pop(s, None)
+                continue
+            if s in q["landing"]:
+                if not v.armed:
+                    q["landing"].discard(s)
+                continue
+            if v.armed and v.mission_seq > hold:           # released, or the hold timed out on its own
+                q["waiting"].pop(s, None)
+                q["landing"].add(s)
+            elif v.mode == AUTO and v.mission_seq == hold and s not in q["waiting"]:
+                q["waiting"][s] = time.monotonic()
+        busy = any(self.core.vehicles[x].armed for x in q["landing"] if x in self.core.vehicles)
+        ready = [x for x in q["waiting"] if self.core.vehicles[x].mode == AUTO and not self.core.vehicles[x].paused]
+        if ready and not busy:
+            key = (lambda x: self.core.vehicles[x].battery if self.core.vehicles[x].battery is not None else 999) \
+                if o["landing"] == "battery" else (lambda x: q["waiting"][x])
+            nxt = min(ready, key=key)
+            hold = next(n for n, it in enumerate(L.missions[nxt], 1) if it.kind == "land_hold")
+            if await self.core.set_current(nxt, hold + 1):
+                del q["waiting"][nxt]
+                q["landing"].add(nxt)
+                self.core.event("info", "Cleared to land", nxt)
+
     async def abort(self, layer_id: str) -> dict:
         L = self.layers[layer_id]
         for s in L.drones:
@@ -333,14 +436,14 @@ class TaskEngine:
         prev = v.task_state
         if v.airborne:
             v.took_off = True
-        if prev in ("taking_off", "executing", "returning", "landing") and not v.armed:
+        if prev in ("taking_off", "executing", "returning", "landing", "holding to land") and not v.armed:
             if not v.took_off:
                 v.excluded = v.excluded or "disarmed before take-off"
                 return "excluded"
             return "landed"
         if prev == "landed":
             return "landed"
-        if v.mode == AUTO and prev in ("taking_off", "executing", "returning", "landing", "paused"):
+        if v.mode == AUTO and prev in ("taking_off", "executing", "returning", "landing", "holding to land", "paused"):
             items = L.missions.get(s, [])
             seq = v.mission_seq
             if 1 <= seq <= len(items):
@@ -350,6 +453,8 @@ class TaskEngine:
                     return "taking_off"
                 if it.kind == "land":
                     return "landing"
+                if it.kind == "land_hold":
+                    return "holding to land"
                 return "returning" if seq > last_lane else "executing"
         if v.mode in (RTL,) and v.armed:
             return "returning"
@@ -363,6 +468,7 @@ class TaskEngine:
             for L in self.layers.values():
                 if L.status != "running":
                     continue
+                await self._landing_queue(L)
                 states = []
                 for s in L.drones:
                     v = self.core.vehicles.get(s)

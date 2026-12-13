@@ -44,14 +44,18 @@ def _candidates(user_path: str | None, data_dir: Path) -> list[Path]:
     out = []
     if user_path:
         p = Path(user_path).expanduser()
-        out += [p, p / "build/sitl/bin/arducopter", p / "ArduCopter.elf", p / "arducopter"]
+        out.append(p)
+        if os.name == "nt":
+            out += [p / "build/sitl/bin/arducopter.exe", p / "ArduCopter.exe"]
+        out += [p / "build/sitl/bin/arducopter", p / "ArduCopter.elf", p / "arducopter"]
     out += [data_dir / "sitl_bin" / _exe_name(), data_dir / "sitl_bin" / "arducopter"]
     home = Path.home()
     out += [home / "ardupilot/build/sitl/bin/arducopter"]
     if os.name == "nt":
         # Mission Planner's simulation screen keeps its downloaded SITL here
         for docs in (home / "Documents", home / "OneDrive/Documents"):
-            out += [docs / "Mission Planner/sitl/ArduCopter.elf"]
+            folder = docs / "Mission Planner/sitl"
+            out += [folder / "ArduCopter.exe", folder / "ArduCopter.elf"]
     return out
 
 
@@ -68,6 +72,7 @@ class SimManager:
         self.groups = 0
         self.ctrl = {"speedup": 1.0}
         self.sysids: list[int] = []
+        self.run_id = None
         self.task: asyncio.Task | None = None
         self.procs: list[subprocess.Popen] = []
         self.download = {"active": False, "done": 0, "total": 0, "error": ""}
@@ -161,7 +166,8 @@ class SimManager:
             raise ValueError(f"Unknown simulator {engine}")
         self.engine, self.count, self.groups = engine, count, groups
         self.started_at = time.monotonic()
-        asyncio.ensure_future(self._assign_groups())
+        self.run_id = run = object()         # a late task from an earlier run must not touch this one
+        asyncio.ensure_future(self._assign_groups(run))
         self.core.event("info", f"Simulation started: {count} {'ArduPilot SITL' if engine == 'sitl' else 'fast'} drone(s), "
                                 f"{groups} swarm(s), {speedup:g}× speed")
         return self.status()
@@ -186,13 +192,15 @@ class SimManager:
             log = open(wd / "sitl.log", "w")
             self.procs.append(subprocess.Popen(cmd, cwd=wd, stdout=log, stderr=subprocess.STDOUT, creationflags=flags))
 
-    async def _assign_groups(self):
+    async def _assign_groups(self, run=None):
         """Once the drones show up, split them into the requested number of swarms."""
         deadline = time.monotonic() + (90 if self.engine == "sitl" else 15)
-        while time.monotonic() < deadline and self.engine:
+        while time.monotonic() < deadline and self.engine and getattr(self, "run_id", None) is run:
             if all(s in self.core.vehicles for s in self.sysids):
                 break
             await asyncio.sleep(0.5)
+        if getattr(self, "run_id", None) is not run:
+            return
         found = [s for s in self.sysids if s in self.core.vehicles]
         if self.engine == "sitl" and len(found) < len(self.sysids):
             for s in self.sysids:
@@ -254,7 +262,7 @@ class SimManager:
         if self.sysids:
             self.core.forget(self.sysids)
             self.core.event("info", f"Simulation stopped, {len(self.sysids)} simulated drone(s) removed")
-        self.engine, self.count, self.sysids = None, 0, []
+        self.engine, self.count, self.sysids, self.run_id = None, 0, [], None
         return self.status()
 
     # ------------------------------------------------------------- download

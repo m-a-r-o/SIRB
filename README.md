@@ -25,7 +25,7 @@ Open the **Simulate** tab. Nothing needs to be started by hand.
 | Engine: **Fast** | Built-in simulated drones. Starts instantly and handles 100+ drones. Flight is simplified (no wind or GPS noise). |
 | Engine: **ArduPilot SITL** | Starts one real ArduCopter autopilot per drone (up to 30). Slower to start (about 15–60 s), but it's the real firmware. |
 | Drones | How many to start. |
-| Swarms | Splits them into that many groups ("Swarm 1", "Swarm 2", …). Each group can be paused, planned and commanded on its own using *Applies to*. |
+| Swarms | Splits them into that many groups ("Swarm 1", "Swarm 2", …). Each group can be paused, planned and commanded on its own using *Command target*. |
 | Sim speed | How fast simulated time runs (0.5–10×). You can change it while running. |
 | Two links | Puts each drone on two links, like SiK + Wi-Fi. |
 | Start location | Where the drones spawn. **Use map centre** takes it from the map. |
@@ -43,12 +43,22 @@ Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim
 
 ## Planning and flying
 
-1. **New plan** → *Split an area*. Tick drones and click **Draw area**, then click the corners on the map. Close the shape by clicking the first corner, pressing **Finish** or pressing Enter. **Add no-fly zone** works the same way.
-   * Nothing is lost when you switch tools or tabs. A shape with 3 or more corners is kept, and the draft is saved in the browser, so it survives a restart too.
-   * Every finished shape can be edited. Drag a corner to move it, drag the small round handle in the middle of an edge to add a corner, and double-click a corner to delete it. The list under **Area** shows each shape's size, with Zoom and Delete.
-2. **Generate preview** draws each drone's cell and its path. The solid lines are survey lanes, with arrows for the direction of flight. **S** marks where each drone starts surveying. Dashed lines are the flights to and from the area. The panel shows area, lanes, path length and time per drone. While *Update the preview as I edit* is ticked, the preview redraws in place each time you change a corner or a setting.
-3. **Save plan**, then in **Plans** press **Upload**. Every mission is read back and compared before the plan is marked uploaded.
-4. **Launch**. Drones take off 4 s apart, each climbing to its own transit altitude. On the map, a dotted line from each drone points to the waypoint it is flying to now.
+**New plan** is four numbered steps, with **Save plan** always at the bottom. Choose *Split survey* (one area divided between drones) or *Single drone* (one drone, its own area and settings, kept as its own layer).
+
+1. **Area.** Click **Draw area**, then click the corners on the map. Close the shape by clicking the first corner, pressing **Finish** or pressing Enter. **Add no-fly zone** works the same way.
+   * Nothing is lost when you switch tools or tabs. A half-drawn shape is kept and offered back with *Continue drawing*. The whole draft (name, type, settings, drones, shapes) is saved in the browser, so it survives a restart too.
+   * Every finished shape can be edited. Drag a corner to move it, drag the small round handle in the middle of an edge to add a corner, and double-click a corner to delete it.
+   * The survey lanes appear as soon as the area is closed, before you choose any drones.
+2. **Drones.** Tick drones in this list, or press **Use checked** to take the drones ticked in the Fleet list, or add a group. Ticking drones in the Fleet list on its own never changes the plan.
+3. **Survey.** Altitude, speed, lane spacing and **Lane heading** (degrees from north; blank = along the longest edge, or set it into or across the wind). *More settings* holds the photo interval.
+4. **Take-off & landing.**
+   * Take-off: **Wait until clear** (default: each drone takes off once the one before is a set distance from its launch spot), **Fixed gap** (one every N seconds) or **Waves** (N together, then a pause).
+   * Landing: **One at a time** (default: drones hold at their transit height and land in arrival order), **Lowest battery first** (same queue, emptiest first) or **As they finish**. A drone held in the queue lands on its own after a timeout if the laptop link is lost.
+
+The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. The preview is only a look; nothing is stored until **Save plan**, which plans it again on the server, checks separation, and adds it to **Plans**. Then **Upload** (every mission is read back and compared) and **Launch**. On the map, a dotted line from each drone points to the waypoint it is flying to now.
+
+Before saving, the separation check flies every planned path in time, using the take-off and landing order, and flags any two drones that come within 10 m sideways and 4 m vertically. It takes about 2 ms for 5 drones, 13 ms for 24 and 160 ms for 100.
+
 5. **Pause** (or the spacebar) puts every drone in scope into LOITER. **Resume…** shows which drones are ready and returns them to their previous mode.
 
 Survey speed defaults to 5 m/s; 2–5 m/s holds the lanes best. Tested with real ArduCopter 4.6.3 (SITL) at 5 m/s, drones stayed within 0.2 m of the lane and within 1 m of the planned path everywhere, corners included.
@@ -62,6 +72,10 @@ Select a drone in the fleet list or on the map. If it is flying and holding (LOI
 A drone flying a mission has to be paused first. Followers in a formation can't be dragged (move the leader). Moves are limited to 2 km, and switching modes on the RC cancels the move.
 
 *One drone* mode plans a single drone with its own area, mission type and settings. Plans are layers: they stay on the map side by side, so different drones can do different jobs. Areas more than 10 km from a drone's home are refused.
+
+## Tips
+
+Hover over a control for a short explanation. Untick **Tips** at the bottom right to turn them off (remembered).
 
 ## Light and dark theme
 
@@ -103,7 +117,7 @@ On connect, swarmctl asks each drone for exactly the telemetry it needs (positio
 
 ## Flying a swarm by hand (Swarm tab)
 
-These are Mission Planner's swarm buttons, done more safely. They work on whatever **Applies to** is set to.
+These are Mission Planner's swarm buttons, done more safely. They work on whatever **Command target** is set to. Confirmations list the exact drones, and an empty target is refused rather than widened to the fleet.
 
 * **Take off:** GUIDED → arm → climb to the height you set, one drone a second. Each step is checked. Arming is retried for up to 20 s, because ArduPilot can report "pre-arm OK" a moment before its position estimate is ready. Drones that are paused, flying a plan, following in a formation or without GPS are skipped, and the reason is shown.
 * **Set mode / Disarm:** Disarm only touches drones on the ground (use Land or Kill for flying ones).
@@ -148,7 +162,7 @@ What swarmctl adds over Mission Planner's formation:
 * **Pilot or failsafe wins.** If a drone's mode changes and swarmctl didn't command it (RC switch, battery or fence failsafe), the drone is *excluded* from its plan. swarmctl never commands it again on its own.
 * **Every drone gets its own geofence:** its cell, plus its flight corridor, plus a margin, with every no-fly zone as an exclusion.
 * Every mode change is confirmed from the drone's heartbeat, not only from the command acknowledgement.
-* Pause, Resume, RTL and Land work on one drone, a group, the selected drones or the whole fleet (the *Applies to* menu).
+* Pause, Resume, RTL and Land work on one drone, a group, the selected drones or the whole fleet (the *Command target* menu).
 
 ## Layout
 
@@ -243,3 +257,4 @@ SITL drones can also be started outside the program: `python tools/sitl_fleet.py
 * At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.
 * Battery sorties, handing a dropped drone's lanes to another drone, a gradual speed ramp on Resume, and camera presets (lane spacing is set by hand for now).
 * SiK radios and ESP32 bridges haven't been tested on real hardware yet. The dual-link logic has been exercised with the simulator.
+* From the UI review: simulated launch spots placed on the map, Plans grouped as Running / Ready / Drafts / Completed, fleet search and filters with map clustering for big fleets, a persistent connection-health strip, and per-drone upload status next to each plan.

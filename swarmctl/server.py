@@ -18,6 +18,7 @@ import math
 from .behaviors import BEHAVIORS
 from .geo import LocalFrame
 from .missions import REGISTRY
+from .planner import LAUNCH_DEFAULTS
 from .tasks import PlanConflict
 from .vehicle import MODE_IDS
 
@@ -97,7 +98,7 @@ class Server:
         self.clients.add(ws)
         await ws.send_str(json.dumps({"type": "hello", "missions": [m.describe() for m in REGISTRY.values()],
                                       "behaviors": [b.describe() for b in BEHAVIORS.values()],
-                                      "modes": sorted(MODE_IDS)}))
+                                      "modes": sorted(MODE_IDS), "launch_defaults": LAUNCH_DEFAULTS}))
         try:
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
@@ -158,15 +159,20 @@ class Server:
             c.vehicles[int(r["sysid"])].profile.update(r.get("profile", {}))
             c.save_registry()
             return {}
-        if op == "plan":
-            # live preview: re-generating replaces the previous preview of the same draft
-            old = t.layers.get(r.get("replace_layer") or "")
-            if old is not None and old.status == "preview":
-                t.delete(old.id)
-            L = t.plan(kind=r["kind"], mission_type=r["mission_type"], params=r.get("params", {}),
+        if op in ("plan", "plan_save", "plan_preview"):
+            req = dict(kind=r["kind"], mission_type=r["mission_type"], params=r.get("params", {}),
                        area=[tuple(p) for p in r["area"]], nofly=[[tuple(p) for p in nf] for nf in r.get("nofly", [])],
-                       drones=[int(x) for x in r["drones"]], name=r.get("name", ""), replace=r.get("replace", False))
-            return {"layer_id": L.id, "warnings": L.warnings}
+                       drones=[int(x) for x in r["drones"]], name=r.get("name", ""), launch=r.get("launch"))
+            if op == "plan_preview":            # read-only: nothing stored, no drone touched
+                return {"rev": r.get("rev"), "layer": t.preview(**req)}
+            L = t.plan(replace=r.get("replace", False), **req)
+            return {"layer_id": L.id, "warnings": L.warnings, "rev": r.get("rev")}
+        if op == "survey_grid":                 # read-only lanes before any drone is assigned
+            from .planner import survey_grid
+            g = survey_grid([tuple(p) for p in r["area"]], [[tuple(p) for p in nf] for nf in r.get("nofly", [])],
+                            float(r.get("spacing") or 0), r.get("heading"))
+            g["rev"] = r.get("rev")
+            return g
         if op == "delete_layer":
             t.delete(r["layer_id"])
             return {}
@@ -176,7 +182,7 @@ class Server:
         if op == "upload":
             return await t.upload(r["layer_id"], r.get("fences", True))
         if op == "launch":
-            return await t.launch(r["layer_id"], float(r.get("stagger", 4)))
+            return await t.launch(r["layer_id"], float(r["stagger"]) if r.get("stagger") is not None else None)
         if op == "abort":
             return await t.abort(r["layer_id"])
         # ---- connections

@@ -24,6 +24,7 @@ from .geo import LocalFrame
 NAV_WAYPOINT = 16
 NAV_RTL = 20
 NAV_LAND = 21
+NAV_LOITER_TIME = 19
 NAV_TAKEOFF = 22
 DO_CHANGE_SPEED = 178
 DO_SET_CAM_TRIGG_DIST = 206
@@ -321,13 +322,14 @@ class Layer:
     stats: dict[int, dict] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     visible: bool = True
-    status: str = "preview"       # preview | uploaded | running | done
+    status: str = "saved"         # saved | uploaded | running | done
+    launch: dict = field(default_factory=dict)   # take-off / landing options, see LAUNCH_DEFAULTS
 
     def to_dict(self) -> dict:
         return {
             "id": self.id, "name": self.name, "kind": self.kind, "mission_type": self.mission_type,
             "params": self.params, "area": self.area, "nofly": self.nofly, "drones": self.drones,
-            "heading": self.heading, "visible": self.visible, "status": self.status,
+            "heading": self.heading, "visible": self.visible, "status": self.status, "launch": self.launch,
             "cells": {str(k): v for k, v in self.cells.items()},
             "missions": {str(k): [i.to_dict() for i in v] for k, v in self.missions.items()},
             "fences": {str(k): v for k, v in self.fences.items()},
@@ -368,7 +370,7 @@ def path_of(mission: list[MissionItem], home: tuple[float, float]) -> list[tuple
     for it in mission:
         if it.command == NAV_TAKEOFF:
             pts.append((pts[-1][0], pts[-1][1], it.alt))
-        elif it.command == NAV_WAYPOINT:
+        elif it.command in (NAV_WAYPOINT, NAV_LOITER_TIME):
             pts.append((it.lat, it.lon, it.alt))
         elif it.command == NAV_LAND:
             lat, lon = (it.lat, it.lon) if it.lat or it.lon else pts[-1][:2]
@@ -378,6 +380,105 @@ def path_of(mission: list[MissionItem], home: tuple[float, float]) -> list[tuple
             pts.append((home[0], home[1], pts[-1][2]))
             pts.append((home[0], home[1], 0.0))
     return pts
+
+
+LAUNCH_DEFAULTS = {
+    "takeoff": "distance",   # gap: one drone every gap_s | waves: wave_size drones together, wave_gap_s apart
+    "gap_s": 4.0,            # distance: each drone waits until the previous one is clear_m from its own launch spot
+    "wave_size": 3,
+    "wave_gap_s": 15.0,
+    "clear_m": 15.0,
+    "landing": "queue",      # finish: land when done | queue: one at a time, first come | battery: one at a time, lowest first
+}
+TAKEOFF_MODES = ("gap", "waves", "distance")
+LANDING_MODES = ("finish", "queue", "battery")
+
+
+def launch_options(raw: dict | None) -> dict:
+    """Validated take-off and landing options."""
+    o = dict(LAUNCH_DEFAULTS)
+    for k, v in (raw or {}).items():
+        if k in o and v not in (None, ""):
+            o[k] = type(LAUNCH_DEFAULTS[k])(v)
+    if o["takeoff"] not in TAKEOFF_MODES:
+        raise ValueError(f"Unknown take-off order {o['takeoff']}")
+    if o["landing"] not in LANDING_MODES:
+        raise ValueError(f"Unknown landing order {o['landing']}")
+    if not 1 <= o["gap_s"] <= 120:
+        raise ValueError("Take-off gap must be 1–120 s")
+    if not 1 <= o["wave_size"] <= 100:
+        raise ValueError("Wave size must be 1–100 drones")
+    if not 5 <= o["wave_gap_s"] <= 600:
+        raise ValueError("Time between waves must be 5–600 s")
+    if not 5 <= o["clear_m"] <= 200:
+        raise ValueError("Clear distance must be 5–200 m")
+    return o
+
+
+def launch_offsets(order: list[int], launch: dict, speed: float, transit_alts: dict[int, float]) -> dict[int, float]:
+    """Estimated take-off time of each drone after Launch, for the separation check.
+    (For 'distance' it is an estimate: climb to transit altitude, then fly clear_m.)"""
+    o, t, out = launch, 0.0, {}
+    for k, s in enumerate(order):
+        if o["takeoff"] == "waves":
+            out[s] = (k // o["wave_size"]) * o["wave_gap_s"]
+        elif o["takeoff"] == "distance":
+            out[s] = t
+            t += transit_alts.get(s, 50.0) / 2.5 + o["clear_m"] / max(speed, 1.0) + 2.0
+        else:
+            out[s] = k * o["gap_s"]
+    return out
+
+
+def add_land_holds(layer: "Layer", hold_s: float) -> None:
+    """Queued landing: before each LAND, hover at the previous waypoint's height above the landing
+    spot for up to hold_s. The ground station releases one drone at a time by setting its current
+    mission item to the LAND; if the link is lost the hold simply times out and the drone lands."""
+    for s, items in layer.missions.items():
+        out = []
+        for it in items:
+            if it.command == NAV_LAND:
+                prev = next((p for p in reversed(out) if p.command == NAV_WAYPOINT), None)
+                alt = prev.alt if prev else 20.0
+                out.append(MissionItem(NAV_LOITER_TIME, it.lat, it.lon, alt, p1=round(hold_s), kind="land_hold"))
+            out.append(it)
+        layer.missions[s] = out
+
+
+def prepare_geometry(area, nofly, params: dict, nofly_margin: float = 8.0) -> dict:
+    """Local frame, usable area (no-fly zones cut out with a margin), lane heading and the
+    planning context. Shared by full planning and the aircraft-free survey grid preview."""
+    if len(area) < 3:
+        raise ValueError("Area needs at least 3 points")
+    frame = LocalFrame(*area[0])
+    area_xy = Polygon([frame.to_xy(*p) for p in area]).buffer(0)
+    if area_xy.is_empty or area_xy.area < 1.0:
+        raise ValueError("The area has no size: check its corners")
+    nofly_raw = [Polygon([frame.to_xy(*p) for p in nf]).buffer(0) for nf in nofly if len(nf) >= 3]
+    nofly_xy = [n.buffer(nofly_margin) for n in nofly_raw]   # planning keeps this margin from the zone
+    usable = area_xy.difference(unary_union(nofly_xy)) if nofly_xy else area_xy
+    if usable.is_empty:
+        raise ValueError("No usable area left after removing no-fly zones")
+    heading = params.get("heading")
+    heading = float(heading) % 180.0 if heading not in (None, "") else auto_heading(area_xy)
+    usable_r = affinity.rotate(usable, heading, origin=(0, 0))
+    router = Router(nofly_xy)
+    ctx = PlanContext(frame, heading, usable_r.bounds[0], router)
+    return {"frame": frame, "nofly_raw": nofly_raw, "heading": heading, "usable_r": usable_r, "ctx": ctx,
+            "area_m2": area_xy.area, "usable_m2": usable.area}
+
+
+def survey_grid(area, nofly, spacing: float, heading=None) -> dict:
+    """The survey lanes over the whole area, before any drone is assigned (read-only preview)."""
+    if not spacing or spacing < 1:
+        raise ValueError("Lane spacing must be at least 1 m")
+    g = prepare_geometry(area, nofly, {"heading": heading})
+    lanes = g["ctx"].lawnmower(g["usable_r"], spacing)
+    if len(lanes) > 5000:
+        raise ValueError("That is more than 5000 lanes: increase the lane spacing")
+    return {"heading": round(g["heading"], 1), "auto_heading": heading in (None, ""),
+            "lanes": [[list(l.start), list(l.end)] for l in lanes], "count": len(lanes),
+            "area_m2": round(g["area_m2"]), "usable_m2": round(g["usable_m2"])}
 
 
 def plan_layer(*, kind: str, mission, params: dict, area: list[tuple[float, float]],
@@ -391,21 +492,8 @@ def plan_layer(*, kind: str, mission, params: dict, area: list[tuple[float, floa
     if kind == "individual" and len(drones) != 1:
         raise ValueError("An individual plan is for exactly one drone")
 
-    frame = LocalFrame(*area[0])
-    area_xy = Polygon([frame.to_xy(*p) for p in area]).buffer(0)
-    nofly_raw = [Polygon([frame.to_xy(*p) for p in nf]).buffer(0) for nf in nofly if len(nf) >= 3]
-    nofly_xy = [n.buffer(nofly_margin) for n in nofly_raw]   # planning keeps this margin from the zone
-    usable = area_xy.difference(unary_union(nofly_xy)) if nofly_xy else area_xy
-    if usable.is_empty:
-        raise ValueError("No usable area left after removing no-fly zones")
-
-    heading = params.get("heading")
-    heading = float(heading) % 180.0 if heading not in (None, "") else auto_heading(area_xy)
-    rot = lambda g: affinity.rotate(g, heading, origin=(0, 0))  # noqa: E731
-    usable_r = rot(usable)
-    grid_x0 = usable_r.bounds[0]
-    router = Router(nofly_xy)
-    ctx = PlanContext(frame, heading, grid_x0, router)
+    g = prepare_geometry(area, nofly, params, nofly_margin)
+    frame, nofly_raw, heading, usable_r, ctx = g["frame"], g["nofly_raw"], g["heading"], g["usable_r"], g["ctx"]
 
     # order drones by where they launch, across the sweep, so transit paths don't cross
     def home_rx(d: DroneInfo):
@@ -469,21 +557,29 @@ def _sample(path, frame: LocalFrame, speed: float, climb: float, t0: float, dt: 
 
 
 def separation_check(paths: dict[int, list[tuple[float, float, float]]], *, speed: float = 8.0,
-                     stagger_s: float = 5.0, min_h: float = 10.0, min_v: float = 4.0,
-                     dt: float = 1.0) -> list[str]:
-    """Fly every path at nominal speed with staggered launches and report any
-    pair that comes closer than min_h horizontally while within min_v vertically."""
+                     starts: dict[int, float] | None = None, stagger_s: float = 4.0,
+                     min_h: float = 10.0, min_v: float = 4.0, dt: float = 0.5,
+                     landing_queued: bool = False) -> list[str]:
+    """Fly every path at nominal speed, each starting at its launch time (`starts`, seconds after
+    Launch; default stagger_s apart in id order), and report any pair that comes closer than min_h
+    horizontally while within min_v vertically. 0.5 s steps: two drones closing at 10 m/s move
+    5 m between samples, well inside the 10 m limit, so a crossing cannot slip between steps."""
     if len(paths) < 2:
         return []
     first = next(iter(paths.values()))[0]
     frame = LocalFrame(first[0], first[1])
+    if landing_queued:
+        # queued landing: one drone descends at a time while the others hold at their own transit
+        # height above their own spot, so the final descents are not flown at the same time
+        paths = {s: (p[:-1] if len(p) > 2 and p[-1][2] == 0.0 else p) for s, p in paths.items()}
     ids = sorted(paths)
+    t0 = {sid: (starts or {}).get(sid, k * stagger_s) for k, sid in enumerate(ids)}
     T = 1
-    for k, sid in enumerate(ids):
-        _, end = _sample(paths[sid], frame, speed, 2.5, k * stagger_s, dt, 1)
+    for sid in ids:
+        _, end = _sample(paths[sid], frame, speed, 2.5, t0[sid], dt, 1)
         T = max(T, int(end / dt) + 2)
-    T = min(T, 20000)
-    arr = np.stack([_sample(paths[sid], frame, speed, 2.5, k * stagger_s, dt, T)[0] for k, sid in enumerate(ids)])
+    T = min(T, 40000)
+    arr = np.stack([_sample(paths[sid], frame, speed, 2.5, t0[sid], dt, T)[0] for sid in ids])
     airborne = arr[:, :, 2] > 2.0
     warnings = []
     for i in range(len(ids)):

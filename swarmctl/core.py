@@ -151,6 +151,12 @@ class Core:
     def forget(self, sysids: list[int]):
         """Drop drones from the state store (e.g. when a simulation stops)."""
         gone = set(sysids)
+        # the peers those drones were heard from, unless another (remaining) drone uses them too
+        peers = {(l, rem) for s in gone for (l, rem, _) in self.routes.get(s, {}).values()}
+        shared = {(l, rem) for s, r in self.routes.items() if s not in gone for (l, rem, _) in r.values()}
+        for l, rem in peers - shared:
+            if hasattr(l, "forget_peers"):
+                l.forget_peers([rem])
         for s in gone:
             self.vehicles.pop(s, None)
             self.routes.pop(s, None)
@@ -371,6 +377,19 @@ class Core:
                     if f.done() or f is fut:
                         ws.remove(f)
         return None
+
+    async def set_current(self, sysid: int, seq: int, timeout: float = 4.0) -> bool:
+        """Jump the drone's mission to item `seq` and confirm it from MISSION_CURRENT."""
+        v = self.vehicles[sysid]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            self.send(sysid, mavlink.MAVLink_mission_set_current_message(sysid, 1, seq))
+            for _ in range(10):
+                await asyncio.sleep(0.1)
+                if v.mission_seq == seq:
+                    return True
+        return False
 
     async def set_mode(self, sysid: int, mode: int, *, emergency: bool = False, timeout: float = 5.0) -> bool:
         """Change mode and confirm it from the drone's heartbeat."""

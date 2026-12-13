@@ -22,7 +22,8 @@ __all__ = ["MissionType", "Param", "items", "load_plugins", "REGISTRY"]
 
 class Param:
     def __init__(self, kind, default=None, *, unit: str = "", help: str = "", min=None, max=None,
-                 label: str = ""):
+                 label: str = "", advanced: bool = False):
+        self.advanced = advanced
         self.kind = kind
         self.default = default
         self.unit = unit
@@ -54,7 +55,8 @@ class Param:
 
     def describe(self) -> dict:
         return {"name": self.name, "label": self.label, "type": getattr(self.kind, "__name__", str(self.kind)),
-                "default": self.default, "unit": self.unit, "help": self.help, "min": self.min, "max": self.max}
+                "default": self.default, "unit": self.unit, "help": self.help, "min": self.min, "max": self.max,
+                "advanced": self.advanced}
 
 
 class MissionType:
