@@ -90,6 +90,8 @@ class TaskEngine:
                 core.event("warn", f"Skipped a saved plan: {e}")
         self._launchers: dict[int, asyncio.Task] = {}
         self._landq: dict[str, dict] = {}       # layer id -> landing queue state
+        # layer id -> sysid -> {"step", "n", "of", "error", "t"}: what each drone's upload is doing right now
+        self.uploads: dict[str, dict[int, dict]] = {}
 
     async def start(self):
         self.core._tasks.append(asyncio.create_task(self._loop()))
@@ -222,6 +224,7 @@ class TaskEngine:
                 if v and v.task == layer_id:
                     v.task, v.task_state = None, ""
             del self.layers[layer_id]
+            self.uploads.pop(layer_id, None)
             self._changed()
 
     def set_visible(self, layer_id: str, visible: bool):
@@ -229,46 +232,102 @@ class TaskEngine:
         self._changed()
 
     # ------------------------------------------------------------- upload
-    async def upload(self, layer_id: str, fences: bool = True) -> dict:
+    UPLOAD_STEPS = ("queued", "mission", "readback", "fence", "params", "verified", "failed")
+
+    def upload_status(self, layer_id: str) -> dict:
+        return {str(s): dict(st) for s, st in self.uploads.get(layer_id, {}).items()}
+
+    async def upload(self, layer_id: str, fences: bool = True, only: list[int] | None = None) -> dict:
+        """Upload, read back and compare each drone's mission (and fence). Each drone reports its own
+        step as it goes (see upload_status). `only` re-sends just those drones, keeping the others' results."""
         L = self.layers[layer_id]
         if L.status == "running":
             raise ValueError("Plan is already flying")
-        results = {}
+        todo = [s for s in L.drones if only is None or s in set(only)]
+        if not todo:
+            raise ValueError("None of those drones are in this plan")
+        st = self.uploads.setdefault(L.id, {})
+        for s in list(st):
+            if s not in L.drones:
+                st.pop(s)
+        for s in todo:
+            st[s] = {"step": "queued", "n": 0, "of": 0, "error": "", "t": time.time()}
+
+        def step(s, name, n=0, of=0):
+            st[s].update(step=name, n=n, of=of, t=time.time())
 
         async def one(s):
-            v = self.core.vehicles[s]
+            v = self.core.vehicles.get(s)
+            if v is None or not v.connected:
+                return s, "no link to the drone"
             if v.airborne:
                 return s, "drone is in the air"
             async with self.core.fanout:
                 try:
                     home = v.home or (v.lat, v.lon)
                     items = mission_tuples(L.missions[s], home)
-                    await self.core.upload_mission(s, items, 0)
-                    back = await self.core.download_mission(s, 0)
+                    step(s, "mission", 0, len(items))
+                    await self.core.upload_mission(s, items, 0, progress=lambda n, of: step(s, "mission", n, of))
+                    step(s, "readback", 0, len(items))
+                    back = await self.core.download_mission(s, 0, progress=lambda n, of: step(s, "readback", n, of))
                     if len(back) != len(items) or not all(_same(a, b) for a, b in zip(items[1:], back[1:])):
                         return s, "read-back did not match"
                     if fences and L.fences.get(s):
-                        await self.core.upload_mission(s, fence_tuples(L.fences[s]), 1)
+                        ft = fence_tuples(L.fences[s])
+                        step(s, "fence", 0, len(ft))
+                        await self.core.upload_mission(s, ft, 1, progress=lambda n, of: step(s, "fence", n, of))
                         self.uploaded_fences[s] = L.fences[s]
+                        step(s, "params")
                         for k, val in FENCE_PARAMS.items():
                             if not await self.core.param_set(s, k, val):
                                 return s, f"could not set {k}"
+                    step(s, "params")
                     await self.core.param_set(s, "RTL_ALT", self.transit_alt(s) * 100)
                     v.prearm_ok = None     # stale until the drone re-checks with the new fence
                 except Exception as e:
-                    return s, str(e)
+                    return s, str(e) or type(e).__name__
             v.task, v.task_state, v.excluded = L.id, "uploaded", ""
             return s, "ok"
 
-        results = dict(await asyncio.gather(*(one(s) for s in L.drones)))
-        ok = [s for s, r in results.items() if r == "ok"]
-        if len(ok) == len(L.drones):
-            L.status = "uploaded"
+        async def guarded(s):
+            s, r = await one(s)
+            if r == "ok":
+                step(s, "verified")
+            else:
+                st[s].update(step="failed", error=r, t=time.time())
+            self.version += 1          # the UI re-reads upload states with the plans
+            return s, r
+
+        results = dict(await asyncio.gather(*(guarded(s) for s in todo)))
+        verified = [s for s in L.drones if st.get(s, {}).get("step") == "verified"]
+        L.status = "uploaded" if len(verified) == len(L.drones) else "saved"
         self._changed()
-        self.core.event("info" if len(ok) == len(L.drones) else "warn",
-                        f"Upload '{L.name}': {len(ok)}/{len(L.drones)} verified" +
-                        "".join(f"; drone {s}: {r}" for s, r in results.items() if r != "ok"))
+        bad = {s: r for s, r in results.items() if r != "ok"}
+        self.core.event("info" if not bad else "warn",
+                        f"Upload '{L.name}': {len(verified)}/{len(L.drones)} verified" +
+                        "".join(f"; drone {s}: {r}" for s, r in bad.items()))
         return results
+
+    def drop_failed(self, layer_id: str) -> dict:
+        """Take the drones whose upload failed out of the plan, so the verified ones can launch.
+        Their cells are not flown."""
+        L = self.layers[layer_id]
+        st = self.uploads.get(L.id, {})
+        bad = {s for s in L.drones if st.get(s, {}).get("step") != "verified"}
+        ok = [s for s in L.drones if s not in bad]
+        if not ok:
+            raise ValueError("No drone in this plan has a verified upload")
+        if not bad:
+            return {"dropped": []}
+        self._remove_drones(L, bad)
+        L.warnings = [w for w in L.warnings if "moved to another plan" not in w]
+        L.warnings.append(f"Drone(s) {', '.join(map(str, sorted(bad)))} left out after a failed upload: their cells are not flown")
+        for s in bad:
+            st.pop(s, None)
+        L.status = "uploaded"
+        self._changed()
+        self.core.event("warn", f"'{L.name}': left out drone(s) {', '.join(map(str, sorted(bad)))}; {len(ok)} ready to launch")
+        return {"dropped": sorted(bad)}
 
     # ------------------------------------------------------------- flying
     async def launch(self, layer_id: str, stagger_s: float | None = None) -> dict:

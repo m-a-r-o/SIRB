@@ -98,7 +98,7 @@ class SimManager:
         key = f"{platform.system()}-{platform.machine()}"
         return {
             "engine": self.engine, "running": self.engine is not None, "count": self.count, "groups": self.groups,
-            "speedup": self.ctrl["speedup"], "sysids": self.sysids,
+            "speedup": self.ctrl["speedup"], "sysids": self.sysids, "next_sysid": self._first_sysid(),
             "alive": sum(p.poll() is None for p in self.procs) if self.engine == "sitl" else (self.count if self.engine else 0),
             "sitl": {"binary": str(b) if b else None, "path": self.settings.get("sitl_path", ""),
                      "download_url": self.settings.get("sitl_url") or DEFAULT_DOWNLOADS.get(key, ""),
@@ -137,7 +137,7 @@ class SimManager:
         return (max(live) + 1) if live else 1
 
     async def start(self, engine: str, count: int, groups: int = 1, speedup: float = 1.0,
-                    lat: float = -35.3632, lon: float = 149.1652, dual: bool = False) -> dict:
+                    lat: float = -35.3632, lon: float = 149.1652, dual: bool = False, homes=None) -> dict:
         if self.engine:
             raise ValueError("A simulation is already running. Stop it first.")
         count = int(count)
@@ -146,6 +146,15 @@ class SimManager:
             raise ValueError("Fast simulator: 1 to 250 drones")
         if engine == "sitl" and not 1 <= count <= 30:
             raise ValueError("ArduPilot SITL: 1 to 30 drones (each one is a full autopilot)")
+        if homes:
+            homes = [(float(a), float(b)) for a, b in homes]
+            if len(homes) != count:
+                raise ValueError(f"{len(homes)} launch spots for {count} drones: place one spot per drone")
+            for i, a in enumerate(homes):
+                for b in homes[:i]:
+                    if math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 111320 * math.cos(math.radians(a[0]))) < 2.0:
+                        raise ValueError("Two launch spots are closer than 2 m")
+            lat, lon = homes[0]
         first = self._first_sysid()
         if first + count - 1 > 250:
             raise ValueError("Not enough free system IDs")
@@ -156,12 +165,13 @@ class SimManager:
         self.core.forget([s for s in self.sysids if s in self.core.vehicles])
         if engine == "fast":
             addrs = [("127.0.0.1", p) for p in ports]
-            self.task = asyncio.create_task(run_fast(count, addrs, lat, lon, speedup, start_sysid=first, ctrl=self.ctrl))
+            self.task = asyncio.create_task(run_fast(count, addrs, lat, lon, speedup, start_sysid=first, ctrl=self.ctrl,
+                                                     homes=homes))
         elif engine == "sitl":
             binary = self.sitl_binary()
             if not binary:
                 raise ValueError("No ArduCopter SITL found. Set its location or download it in the Simulate tab.")
-            self._spawn_sitl(binary, count, first, speedup, lat, lon, ports[0])
+            self._spawn_sitl(binary, count, first, speedup, lat, lon, ports[0], homes)
         else:
             raise ValueError(f"Unknown simulator {engine}")
         self.engine, self.count, self.groups = engine, count, groups
@@ -172,16 +182,20 @@ class SimManager:
                                 f"{groups} swarm(s), {speedup:g}× speed")
         return self.status()
 
-    def _spawn_sitl(self, binary: Path, count: int, first: int, speedup: float, lat: float, lon: float, port: int):
+    def _spawn_sitl(self, binary: Path, count: int, first: int, speedup: float, lat: float, lon: float, port: int,
+                    homes=None):
         if os.name != "nt" and not os.access(binary, os.X_OK):
             binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
         base = self.core.data_dir / "sitl"
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         for i in range(count):
             sysid = first + i
-            north, east = -(i // 10) * 6.0, (i % 10) * 6.0
-            hlat = lat + math.degrees(north / EARTH_R)
-            hlon = lon + math.degrees(east / (EARTH_R * math.cos(math.radians(lat))))
+            if homes:
+                hlat, hlon = homes[i]
+            else:
+                north, east = -(i // 10) * 6.0, (i % 10) * 6.0
+                hlat = lat + math.degrees(north / EARTH_R)
+                hlon = lon + math.degrees(east / (EARTH_R * math.cos(math.radians(lat))))
             wd = base / f"drone{sysid}"
             wd.mkdir(parents=True, exist_ok=True)
             extra = wd / "swarm.parm"

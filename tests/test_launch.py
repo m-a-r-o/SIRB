@@ -120,3 +120,54 @@ async def test_distance_takeoff_and_queued_landing():
     finally:
         sim.cancel()
         await core.stop()
+
+
+@pytest.mark.asyncio
+async def test_upload_status_per_drone_retry_and_leave_out():
+    core, tasks, copters, sim = await setup(4)
+    try:
+        L = tasks.plan(**req([1, 2, 3, 4]))
+        for l in copters[2].links:          # drone 3 stops hearing the ground station
+            l.up = False
+        seen = set()
+
+        async def watch():
+            while True:
+                for st in tasks.upload_status(L.id).values():
+                    seen.add(st["step"])
+                await asyncio.sleep(0.02)
+        w = asyncio.create_task(watch())
+        res = await tasks.upload(L.id)
+        w.cancel()
+        st = tasks.upload_status(L.id)
+        assert res[3] != "ok" and st["3"]["step"] == "failed" and "timed out" in st["3"]["error"], st
+        assert all(st[str(s)]["step"] == "verified" for s in (1, 2, 4)), st
+        assert "mission" in seen, seen          # read-back is too quick on localhost to catch
+        assert L.status == "saved"               # not launchable while one drone failed
+        with pytest.raises(ValueError):
+            await tasks.launch(L.id)
+
+        # retry just drone 3 once its link is back: the others are not re-sent
+        for l in copters[2].links:
+            l.up = True
+        assert await wait_for(lambda: core.vehicles[3].connected, 10)
+        t_before = {s: tasks.uploads[L.id][s]["t"] for s in (1, 2, 4)}
+        res = await tasks.upload(L.id, only=[3])
+        assert res == {3: "ok"}
+        assert all(tasks.uploads[L.id][s]["t"] == t_before[s] for s in (1, 2, 4))
+        assert L.status == "uploaded"
+
+        # leave a failed drone out: the rest become launchable
+        tasks.delete(L.id)
+        L2 = tasks.plan(**req([1, 2], name="South", area=[offset_ll(*HOME, n, e) for n, e in
+                                                         [(-150, -60), (-150, 60), (-30, 60), (-30, -60)]]))
+        for l in copters[1].links:
+            l.up = False
+        await tasks.upload(L2.id)
+        assert L2.status == "saved"
+        out = tasks.drop_failed(L2.id)
+        assert out == {"dropped": [2]} and L2.drones == [1] and L2.status == "uploaded"
+        assert any("left out" in w for w in L2.warnings)
+    finally:
+        sim.cancel()
+        await core.stop()

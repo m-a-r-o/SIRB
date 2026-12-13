@@ -192,6 +192,9 @@ class Core:
     def _on_message(self, link: Link, remote, msg):
         sysid = msg.get_srcSystem()
         compid = msg.get_srcComponent()
+        if msg.get_type() == "RADIO_STATUS":
+            self._radio_status(link, remote, msg)
+            return
         if sysid in (0, 255) or compid not in (1,):   # ignore GCSs and non-autopilot components
             return
         t = msg.get_type()
@@ -210,8 +213,108 @@ class Core:
         st.last_seq = seq
         st.rx += 1
         st.last_heard = now
+        st.sample(now)
         v.last_heard = now
         self._handle(v, msg, t)
+
+    @staticmethod
+    def _sik_dbm(x: int) -> float:
+        return round(x / 1.9 - 127.0, 1)          # SiK reports RSSI and noise on this scale
+
+    @staticmethod
+    def _db_dbm(x: int) -> float | None:
+        """DroneBridge (ESP32) reports either dBm as a signed byte or 0-100 % (its 'report RSSI in dBm' setting)."""
+        if x in (0, 255):
+            return None
+        return float(x - 256) if x > 127 else round(x / 2 - 100, 1)
+
+    def _radio_status(self, link: Link, remote, m):
+        """A telemetry radio's own report. SiK radios send it as system 51 ('3'): local = the ground radio,
+        rem = the radio on the drone. A DroneBridge ESP32 sends it with the drone's own system ID."""
+        now = time.monotonic()
+        src = m.get_srcSystem()
+        if src == 51:
+            info = {"src": "sik", "rssi": self._sik_dbm(m.rssi), "remrssi": self._sik_dbm(m.remrssi),
+                    "margin": round((m.rssi - m.noise) / 1.9, 1), "remmargin": round((m.remrssi - m.remnoise) / 1.9, 1)}
+        else:
+            r, rr = self._db_dbm(m.rssi), self._db_dbm(m.remrssi)
+            info = {"src": "dronebridge", "rssi": r, "remrssi": rr, "margin": None, "remmargin": None}
+        info.update(t=now, txbuf=int(m.txbuf), rxerrors=int(m.rxerrors), fixed=int(m.fixed))
+        link.radio = info
+        targets = [src] if src in self.vehicles else \
+            [s for s, routes in self.routes.items() if routes.get(link.name) and routes[link.name][1] == remote]
+        for sysid in targets:
+            st = self.vehicles[sysid].links.get(link.name) if sysid in self.vehicles else None
+            if st:
+                st.radio = info
+
+    @staticmethod
+    def radio_level(r: dict) -> tuple[str, str]:
+        """How healthy a radio report looks: SiK by fade margin (signal above noise), Wi-Fi by signal strength."""
+        if r["src"] == "sik":
+            m = min(r["margin"], r["remmargin"])
+            if m < 5:
+                return "bad", f"radio fade margin only {m:.0f} dB"
+            if m < 10:
+                return "warn", f"radio fade margin {m:.0f} dB"
+        else:
+            vals = [x for x in (r["rssi"], r["remrssi"]) if x is not None]
+            if vals:
+                w = min(vals)
+                if w < -85:
+                    return "bad", f"Wi-Fi signal {w:.0f} dBm"
+                if w < -75:
+                    return "warn", f"Wi-Fi signal {w:.0f} dBm"
+        if r["txbuf"] < 20:
+            return "warn", "radio buffer nearly full (too much data)"
+        return "ok", ""
+
+    def link_health(self) -> list[dict]:
+        """One line per link for the health strip: drones, packet rate, recent loss, radio signal,
+        and a level (ok / warn / bad / idle) with the reason."""
+        now = time.monotonic()
+        out = []
+        for l in self.links:
+            info = l.info()
+            # packet rate over the last few seconds
+            h = l.rate_hist
+            if not h or now - h[-1][0] >= 1.0:
+                h.append((now, l.rx_packets))
+            old = next((x for x in h if now - x[0] <= 5.0), h[0])
+            pps = (l.rx_packets - old[1]) / (now - old[0]) if now - old[0] > 0.5 else 0.0
+            drones = sorted(s for s, v in self.vehicles.items() if l.name in v.links and now - v.links[l.name].last_heard < 10)
+            losses = [self.vehicles[s].links[l.name].recent_loss() for s in drones]
+            radios = [self.vehicles[s].links[l.name].radio for s in drones]
+            radios = [r for r in radios if r and now - r["t"] < 10]
+            if not radios and getattr(l, "radio", None) and now - l.radio["t"] < 10:
+                radios = [l.radio]
+            loss = max(losses) if losses else 0.0
+            rank = {"ok": 0, "warn": 1, "bad": 2}
+            worst = max(radios, key=lambda r: rank[self.radio_level(r)[0]]) if radios else None
+            age = info["age"]
+            level, why = "ok", []
+            if info["error"]:
+                level, why = "bad", [info["error"]]
+            elif age is None:
+                level, why = "idle", ["nothing heard yet"]
+            else:
+                if age > 5:
+                    level = "bad"; why.append(f"silent for {age:.0f} s")
+                elif age > 2:
+                    level = "warn"; why.append(f"quiet for {age:.0f} s")
+                if loss >= 20:
+                    level = "bad"; why.append(f"{loss:.0f}% packets lost")
+                elif loss >= 5:
+                    level = level if level == "bad" else "warn"; why.append(f"{loss:.0f}% packets lost")
+                if worst:
+                    rl, rw = self.radio_level(worst)
+                    if rl != "ok":
+                        level = "bad" if "bad" in (level, rl) else "warn"
+                        why.append(rw)
+            out.append({**info, "drones": drones, "pps": round(pps, 1), "loss": round(loss, 1),
+                        "radio": {k: v for k, v in worst.items() if k != "t"} if worst else None,
+                        "level": level, "why": "; ".join(why)})
+        return out
 
     def _handle(self, v: Vehicle, m, t: str):
         if t == "HEARTBEAT":
@@ -312,7 +415,7 @@ class Core:
             v = self.vehicles.get(sysid)
             def score(r):
                 st = v.links.get(r[0].name) if v else None
-                return (time.monotonic() - r[2] > 2.0, st.loss_pct() if st else 0)
+                return (time.monotonic() - r[2] > 2.0, st.recent_loss() if st else 0)
             routes = [min(routes, key=score)]
         for link, remote, _ in routes:
             link.send(remote, msg)
@@ -485,7 +588,7 @@ class Core:
         return None
 
     # ------------------------------------------------------------------ missions
-    async def upload_mission(self, sysid: int, items: list[tuple], mission_type: int = 0) -> None:
+    async def upload_mission(self, sysid: int, items: list[tuple], mission_type: int = 0, progress=None) -> None:
         """Upload MISSION_ITEM_INT tuples (frame, command, p1..p4, x, y, z) with the
         MAVLink mission protocol. Raises CommandError on failure."""
         lock = self._mission_locks.setdefault(sysid, asyncio.Lock())
@@ -517,6 +620,8 @@ class Core:
                             sysid, 1, m.seq, f, c, 0, 1, p1, p2, p3, p4, x, y, z, mission_type)
                         self.send(sysid, last_sent)
                         tries = 0
+                        if progress:
+                            progress(m.seq + 1, len(items))
                     elif t == "MISSION_ACK":
                         if m.type == mavlink.MAV_MISSION_ACCEPTED:
                             return
@@ -524,7 +629,7 @@ class Core:
             finally:
                 self._mission_queues.pop(sysid, None)
 
-    async def download_mission(self, sysid: int, mission_type: int = 0) -> list[tuple]:
+    async def download_mission(self, sysid: int, mission_type: int = 0, progress=None) -> list[tuple]:
         lock = self._mission_locks.setdefault(sysid, asyncio.Lock())
         async with lock:
             q: asyncio.Queue = asyncio.Queue()
@@ -552,6 +657,8 @@ class Core:
                     it = await ask(mavlink.MAVLink_mission_request_int_message(sysid, 1, s, mission_type),
                                    "MISSION_ITEM_INT", s)
                     out.append((it.frame, it.command, it.param1, it.param2, it.param3, it.param4, it.x, it.y, it.z))
+                    if progress:
+                        progress(s + 1, cm.count)
                 self.send(sysid, mavlink.MAVLink_mission_ack_message(sysid, 1, 0, mission_type))
                 return out
             finally:

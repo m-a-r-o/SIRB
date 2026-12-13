@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 # ArduCopter custom modes
@@ -22,9 +23,25 @@ class LinkStat:
     lost: int = 0
     last_seq: int | None = None
 
+    hist: deque = field(default_factory=lambda: deque(maxlen=16))   # (t, rx, lost), one sample a second
+    radio: dict | None = None          # last RADIO_STATUS heard for this drone on this link (SiK radios)
+
     def loss_pct(self) -> float:
         total = self.rx + self.lost
         return 100.0 * self.lost / total if total else 0.0
+
+    def sample(self, now: float):
+        if not self.hist or now - self.hist[-1][0] >= 1.0:
+            self.hist.append((now, self.rx, self.lost))
+
+    def recent_loss(self, window: float = 10.0) -> float:
+        """Packets lost over about the last `window` seconds, in percent (not since start-up)."""
+        if not self.hist:
+            return 0.0
+        now = time.monotonic()
+        old = next((h for h in self.hist if now - h[0] <= window), self.hist[0])
+        rx, lost = self.rx - old[1], self.lost - old[2]
+        return 100.0 * lost / (rx + lost) if rx + lost else 0.0
 
 
 @dataclass
@@ -98,7 +115,8 @@ class Vehicle:
             "voltage": round(self.voltage, 2) if self.voltage else None, "gps_fix": self.gps_fix, "prearm_ok": self.prearm_ok, "sats": self.sats,
             "home": self.home, "mission_seq": self.mission_seq, "mission_total": self.mission_total,
             "connected": self.connected, "age": round(now - self.last_heard, 1) if self.last_heard else None,
-            "links": {k: {"age": round(now - s.last_heard, 1), "loss": round(s.loss_pct(), 1)} for k, s in self.links.items()},
+            "links": {k: {"age": round(now - s.last_heard, 1), "loss": round(s.recent_loss(), 1),
+                          **({"radio": s.radio} if s.radio and now - s.radio["t"] < 10 else {})} for k, s in self.links.items()},
             "paused": self.paused, "paused_from": MODES.get(self.paused_from) if self.paused_from is not None else None,
             "excluded": self.excluded, "task": self.task, "task_state": self.task_state, "behavior": self.behavior,
             "text": self.texts[-1][2] if self.texts else "",

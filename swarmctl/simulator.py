@@ -45,6 +45,9 @@ class Link:
         self.mav.robust_parsing = True
         self.transport = None
         self.up = True
+        self.drop = 0.0           # fraction of packets lost on the way, for testing
+        # a SiK radio talks with its own MAVLink id (51, 68) and sends RADIO_STATUS about once a second
+        self.radio_mav = mavlink.MAVLink(None, srcSystem=51, srcComponent=68)
 
     async def open(self):
         loop = asyncio.get_running_loop()
@@ -61,7 +64,11 @@ class Link:
 
     def send(self, msg):
         if self.up and self.transport:
-            self.transport.sendto(msg.pack(self.mav), self.gcs)
+            data = msg.pack(self.mav)          # packed even when dropped, so the sequence number moves on
+            self.mav.seq = (self.mav.seq + 1) % 256
+            if self.drop and random.random() < self.drop:
+                return
+            self.transport.sendto(data, self.gcs)
 
 
 class FakeCopter:
@@ -69,6 +76,7 @@ class FakeCopter:
         self.sysid = sysid
         self.home = home  # lat, lon
         self.links = [Link(self, g) for g in gcs_addrs]
+        self.radio_status = True       # report a SiK-style RADIO_STATUS on the first link
         self.speedup = speedup
         self.x = self.y = self.z = 0.0          # m east, north, up from home
         self.heading = 0.0
@@ -132,6 +140,18 @@ class FakeCopter:
             m = self.make(msgid)
             if m is not None:
                 self.send_all(m)
+        if self.radio_status and now - self.last_sent.get("radio", 0) >= 1.0:
+            self.last_sent["radio"] = now
+            l = self.links[0]
+            if l.up and l.transport:
+                # signal falls off with distance from launch, like a real radio (about -45 dBm close in)
+                d = math.hypot(self.x, self.y, self.z)
+                dbm = -45.0 - 20 * math.log10(max(d, 10) / 10)
+                noise = -110.0
+                to = lambda x: max(0, min(255, int(round((x + 127) * 1.9))))
+                m = mavlink.MAVLink_radio_status_message(to(dbm), to(dbm - 2), 80, to(noise), to(noise), 0, 0)
+                l.transport.sendto(m.pack(l.radio_mav), l.gcs)
+                l.radio_mav.seq = (l.radio_mav.seq + 1) % 256
 
     def make(self, msgid):
         lat, lon = self.ll()
@@ -458,7 +478,7 @@ class FakeCopter:
         return any(Polygon(g).contains(p) for g in groups if len(g) >= 3)
 
 
-async def run(count, gcs_addrs, lat, lon, speedup, spacing=5.0, start_sysid=1, seed=1, ctrl=None):
+async def run(count, gcs_addrs, lat, lon, speedup, spacing=5.0, start_sysid=1, seed=1, ctrl=None, homes=None):
     """Run a fake fleet until cancelled. `ctrl` (a dict) can change "speedup" while running."""
     random.seed(seed)
     ctrl = ctrl if ctrl is not None else {}
@@ -466,10 +486,13 @@ async def run(count, gcs_addrs, lat, lon, speedup, spacing=5.0, start_sysid=1, s
     copters = []
     try:
         for i in range(count):
-            north = -(i // 10) * spacing
-            east = (i % 10) * spacing
-            hlat = lat + math.degrees(north / EARTH_R)
-            hlon = lon + math.degrees(east / (EARTH_R * math.cos(math.radians(lat))))
+            if homes:
+                hlat, hlon = homes[i]
+            else:
+                north = -(i // 10) * spacing
+                east = (i % 10) * spacing
+                hlat = lat + math.degrees(north / EARTH_R)
+                hlon = lon + math.degrees(east / (EARTH_R * math.cos(math.radians(lat))))
             c = FakeCopter(start_sysid + i, (hlat, hlon), gcs_addrs, ctrl["speedup"])
             for l in c.links:
                 await l.open()

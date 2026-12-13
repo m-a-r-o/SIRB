@@ -32,7 +32,7 @@
 
 * { box-sizing: border-box; min-width: 0; }
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); }
-body { display: grid; grid-template-rows: auto 1fr 120px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body { display: grid; grid-template-rows: auto auto 1fr 120px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 button, select, input { font: inherit; color: var(--ink); background: var(--panel2); border: 1px solid var(--line);
   border-radius: 6px; padding: 7px 12px; }
 :where(:root[data-theme=light]) :where(button, select, input) { border-radius: 3px; background: var(--panel); }
@@ -167,7 +167,7 @@ dialog td, dialog th { text-align: left; padding: 5px 6px; border-bottom: 1px so
 
 @media (max-width: 1100px) { main { grid-template-columns: 280px minmax(0, 1fr) 310px; } }
 @media (max-width: 860px) {
-  body { grid-template-rows: auto auto 100px; }
+  body { grid-template-rows: auto auto auto 100px; }
   main { grid-template-columns: 1fr; grid-template-rows: 300px 50vh auto; }
   #mapwrap { order: -1; grid-row: 2; } #fleet { grid-row: 1; } #plan { grid-row: 3; }
 }
@@ -267,3 +267,76 @@ details#moreSet summary { cursor: pointer; font-size: 13px; color: var(--accent)
   padding: 0 4px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 #previewBox.stale { opacity: .55; }
 .shape.pend { color: var(--accent); }
+
+/* ---- per-drone upload status on plan cards ---- */
+.dl .d .up { grid-column: 2 / -1; display: flex; align-items: center; gap: 6px; }
+.dl .d .up:empty { display: none; }
+.upst { font-size: 11.5px; color: var(--muted); }
+.upst.verified { color: var(--ok-ink); }
+:root[data-theme=light] .upst.verified { color: var(--accent); }
+.upst.failed { color: var(--danger); font-weight: 600; }
+.upst.mission, .upst.readback, .upst.fence, .upst.params { color: var(--accent); }
+.dl .d .up button { padding: 1px 8px; font-size: 11.5px; }
+
+/* ---- link health strip (always visible, under the top bar) ---- */
+#health { display: flex; align-items: center; gap: 8px; padding: 4px 12px; background: var(--panel2); border-bottom: 1px solid var(--line);
+  font-size: 12px; min-height: 30px; cursor: pointer; overflow: hidden; }
+#health .hl-sum { font-weight: 600; white-space: nowrap; }
+#health.warn .hl-sum { color: #d99a00; } #health.bad .hl-sum { color: var(--danger); }
+:root[data-theme=light] #health.warn .hl-sum { color: var(--accent); }
+#healthChips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; }
+.hl { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; padding: 2px 8px; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--panel); }
+.hl i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok-ink); flex: none; }
+:root[data-theme=dark] .hl.ok i { background: #3ccf7a; }
+.hl.warn { border-color: #f2c230; } .hl.warn i { background: #f2c230; }
+:root[data-theme=light] .hl.warn { border-color: var(--accent); } :root[data-theme=light] .hl.warn i { background: var(--accent); }
+.hl.bad { border-color: var(--danger); color: var(--danger); } .hl.bad i { background: var(--danger); }
+.hl.idle i { background: var(--muted); } .hl.idle { color: var(--muted); }
+.hl .m { color: var(--muted); }
+
+/* ---- Connections page ---- */
+dialog.page { width: min(980px, 96vw); max-width: 980px; max-height: 92vh; }
+.conntop { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.conntop .chk { font-size: 13px; display: inline-flex; gap: 5px; align-items: center; }
+h4.csec, details.csec { margin: 14px 0 6px; font-size: 13.5px; }
+details.csec summary { cursor: pointer; font-weight: 600; }
+.conntable td.found b { font-weight: 600; }
+.conntable tr.on td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.conntable .bad { color: var(--danger); }
+.lvl { font-weight: 600; } .lvl.ok { color: var(--ok-ink); } :root[data-theme=dark] .lvl.ok { color: #3ccf7a; }
+.lvl.warn { color: #d99a00; } :root[data-theme=light] .lvl.warn { color: var(--accent); }
+.lvl.bad { color: var(--danger); } .lvl.idle { color: var(--muted); }
+
+/* ---- plan sections ---- */
+details.psec { margin-bottom: 8px; }
+details.psec > summary { cursor: pointer; font-weight: 600; font-size: 12.5px; text-transform: uppercase; letter-spacing: .4px;
+  color: var(--muted); padding: 4px 0 6px; list-style-position: inside; }
+details.psec[data-sec="running"] > summary { color: var(--accent); }
+
+/* ---- simulated launch spots ---- */
+.spot span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--panel);
+  border: 2px dashed var(--accent); color: var(--ink); font: 700 10px system-ui, sans-serif; cursor: grab; }
+
+/* ---- fleet tools ---- */
+.fleettools { padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+.fleettools.small #fleetSearch, .fleettools.small #fleetFilter, .fleettools.small #fleetGroup { display: none; }
+#fleetSearch { width: 100%; padding: 5px 9px; }
+.seg.fseg { display: flex; flex-wrap: wrap; gap: 4px; }
+.seg.fseg button { padding: 2px 8px; font-size: 12px; border-radius: 99px; }
+.seg.fseg button.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.seg.fseg button.alert:not(.on) { border-color: var(--danger); color: var(--danger); }
+#fleetGroup { padding: 3px 6px; font-size: 12.5px; }
+.fsum { font-size: 12px; color: var(--muted); }
+.fsum b { color: var(--ink); } .fsum .bad, .fsum .bad b, .fsum b.bad { color: var(--danger); }
+.v[hidden] { display: none !important; }
+
+/* ---- map clusters ---- */
+.cluster span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--panel);
+  color: var(--ink); font: 700 13px system-ui, sans-serif; border: 3px solid #3ccf7a; box-shadow: 0 1px 6px rgba(0,0,0,.4); cursor: pointer; }
+:root[data-theme=light] .cluster.ok span { border-color: var(--ink); }
+.cluster.paused span { border-color: var(--paused); }
+.cluster.bad span { border-color: var(--danger); }
+.seg.fseg button { flex: none; white-space: nowrap; }
+#fleet .ph h2 { white-space: nowrap; }
+#fleet .ph .row { flex-wrap: nowrap; }

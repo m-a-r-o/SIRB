@@ -55,9 +55,10 @@ class Server:
             "type": "snapshot", "t": time.time(),
             "vehicles": [v.to_dict() for v in sorted(self.core.vehicles.values(), key=lambda v: v.sysid)],
             "groups": self.core.groups,
-            "links": [l.info() for l in self.core.links],
+            "links": self.core.link_health(),
             "layers_version": self.tasks.version,
             "progress": prog,
+            "uploads": {L.id: self.tasks.upload_status(L.id) for L in self.tasks.layers.values() if L.id in self.tasks.uploads},
             "sim": self.sim.status() if self.sim else None,
             "behaviors": self.behaviors.status() if self.behaviors else [],
             "moves": self.flight.moves_status() if self.flight else {},
@@ -180,7 +181,10 @@ class Server:
             t.set_visible(r["layer_id"], bool(r["visible"]))
             return {}
         if op == "upload":
-            return await t.upload(r["layer_id"], r.get("fences", True))
+            only = r.get("only")
+            return await t.upload(r["layer_id"], r.get("fences", True), [int(x) for x in only] if only else None)
+        if op == "drop_failed":
+            return t.drop_failed(r["layer_id"])
         if op == "launch":
             return await t.launch(r["layer_id"], float(r["stagger"]) if r.get("stagger") is not None else None)
         if op == "abort":
@@ -192,6 +196,18 @@ class Server:
             return await self.conns.add(r["spec"], save=r.get("save", True))
         if op == "conn_remove":
             return self.conns.remove(r["name"])
+        if op == "conn_scan":
+            return await self.conns.scan(all_ports=r.get("all", True))
+        if op == "conn_connect_all":
+            return await self.conns.connect_all(r.get("devices"))
+        if op == "conn_settings":
+            self.conns.set_settings(**{k: v for k, v in r.items() if k not in ("op", "id")})
+            return self.conns.status()
+        if op == "conn_announce":
+            self.conns.announce()
+            return self.conns.status()
+        if op == "conn_add_bridge":
+            return await self.conns.add_bridge(r["ip"])
         # ---- hands-on flight
         f = self.flight
         if op == "takeoff":
@@ -226,7 +242,7 @@ class Server:
         if op == "sim_start":
             return await m.start(r.get("engine", "fast"), int(r.get("count", 5)), int(r.get("groups", 1)),
                                  float(r.get("speedup", 1)), float(r.get("lat", -35.3632)), float(r.get("lon", 149.1652)),
-                                 bool(r.get("dual", False)))
+                                 bool(r.get("dual", False)), r.get("homes"))
         if op == "sim_stop":
             return await m.stop()
         if op == "sim_speed":

@@ -115,6 +115,7 @@ async def amain(a):
     await core.start()
     await tasks.start()
     behaviors.start_background()
+    core._tasks.append(asyncio.create_task(conns.run()))
 
     stop = asyncio.Event()
     server = Server(core, safety, tasks, a.host, a.http_port, sim=sim, on_quit=stop.set,

@@ -58,7 +58,7 @@ let base = bases.sat.addTo(map);
 $('basemap').onchange = (e) => { map.removeLayer(base); base = bases[e.target.value].addTo(map); };
 
 const gLayers = L.layerGroup().addTo(map), gDraft = L.layerGroup().addTo(map), gTrails = L.layerGroup().addTo(map),
-      gHomes = L.layerGroup().addTo(map), gDrones = L.layerGroup().addTo(map);
+      gHomes = L.layerGroup().addTo(map), gDrones = L.layerGroup().addTo(map), gClusters = L.layerGroup().addTo(map);
 const markers = {}, homes = {};
 $('showFences').onchange = drawLayers;
 $('showTrails').onchange = (e) => e.target.checked ? map.addLayer(gTrails) : map.removeLayer(gTrails);
@@ -100,11 +100,47 @@ function updateMarkers() {
   }
   for (const id of Object.keys(markers)) if (!S.byId[id]) { gDrones.removeLayer(markers[id]); delete markers[id]; }
   for (const id of Object.keys(homes)) if (!S.byId[id]) { gHomes.removeLayer(homes[id]); delete homes[id]; }
+  clusterMarkers();
   if (!S.fitted) {
     const pts = S.vehicles.filter(v => v.lat != null && (Math.abs(v.lat) > 1e-6 || Math.abs(v.lon) > 1e-6)).map(v => [v.lat, v.lon]);
     if (pts.length) { map.fitBounds(L.latLngBounds(pts).pad(2), { maxZoom: 18 }); S.fitted = true; }
   }
 }
+/* Big fleets zoomed out: drones closer than ~34 px on screen merge into one numbered bubble, ringed by the
+   worst state inside it. Small fleets (12 or fewer), the selected drone and anything being dragged never merge. */
+const CLUSTER_PX = 30, CLUSTER_MIN = 13, CLUSTER_MAX_ZOOM = 17;   // zoomed in closer than this, never merge
+function clusterMarkers() {
+  gClusters.clearLayers();
+  const vs = S.vehicles.filter(v => markers[v.sysid]);
+  const all = vs.length >= CLUSTER_MIN && map.getZoom() <= CLUSTER_MAX_ZOOM;
+  const groups = [];
+  for (const v of [...vs].sort((a, b) => rank(a) - rank(b) || a.sysid - b.sysid)) {
+    const m = markers[v.sysid];
+    if (!all || v.sysid === S.focus || m._drag) { groups.push({ pt: null, ids: [v.sysid] }); continue; }
+    const pt = map.latLngToLayerPoint(m.getLatLng());
+    const g = groups.find(c => c.pt && c.pt.distanceTo(pt) < CLUSTER_PX);
+    if (g) g.ids.push(v.sysid); else groups.push({ pt, ids: [v.sysid] });
+  }
+  for (const g of groups) {
+    const single = g.ids.length === 1;
+    for (const id of g.ids) {
+      const m = markers[id], want = single;
+      if (want && !gDrones.hasLayer(m)) gDrones.addLayer(m);
+      if (!want && gDrones.hasLayer(m)) gDrones.removeLayer(m);
+    }
+    if (single) continue;
+    const members = g.ids.map(id => S.byId[id]);
+    const bad = members.filter(v => problemsOf(v).length).length, paused = members.filter(v => v.paused).length;
+    const cls = bad ? 'bad' : paused ? 'paused' : 'ok';
+    const ll = L.latLngBounds(members.map(v => [v.lat, v.lon]));
+    const c = L.marker(ll.getCenter(), { icon: L.divIcon({ className: 'cluster ' + cls, html: `<span>${g.ids.length}</span>`, iconSize: [34, 34], iconAnchor: [17, 17] }),
+                                         keyboard: false, zIndexOffset: 2000 }).addTo(gClusters);
+    c.bindTooltip(`${g.ids.length} drones: ${members.slice(0, 8).map(v => esc(v.name)).join(', ')}${g.ids.length > 8 ? '…' : ''}`
+      + (bad ? `<br>${bad} with a problem` : '') + (paused ? `<br>${paused} paused` : ''), { direction: 'top', offset: [0, -16] });
+    c.on('click', () => map.fitBounds(ll.pad(0.5), { maxZoom: Math.max(map.getZoom() + 2, CLUSTER_MAX_ZOOM + 1) }));
+  }
+}
+map.on('zoomend', clusterMarkers);
 function drawTrails(trails) {
   gTrails.clearLayers();
   for (const [id, pts] of Object.entries(trails)) {
@@ -171,6 +207,62 @@ function startMove(id) {
 
 /* ------------------------------------------------------------------ fleet list */
 const rows = {};
+function problemsOf(v) {
+  const p = [];
+  if (!v.connected) p.push('no link');
+  if (v.excluded) p.push(v.excluded);
+  if (v.prearm_ok === false && !v.armed) p.push('pre-arm failing');
+  if (v.gps_fix < 3) p.push('no GPS fix');
+  if (v.battery != null && v.battery < 30) p.push('battery low');
+  return p;
+}
+const isFlying = (v) => v.armed || v.alt > 1;
+S.fleetFilter = 'all'; S.fleetQuery = ''; S.fleetGroup = '';
+function fleetMatch(v) {
+  const q = S.fleetQuery.trim().toLowerCase();
+  if (q && !(v.name.toLowerCase().includes(q) || String(v.sysid) === q || (v.group || '').toLowerCase().includes(q))) return false;
+  if (S.fleetGroup && v.group !== S.fleetGroup) return false;
+  const f = S.fleetFilter;
+  return f === 'all' || (f === 'problems' && problemsOf(v).length > 0) || (f === 'flying' && isFlying(v))
+    || (f === 'paused' && v.paused) || (f === 'ground' && !isFlying(v));
+}
+function renderFleetSummary() {
+  const vs = S.vehicles, n = vs.length;
+  const linked = vs.filter(v => v.connected).length, fly = vs.filter(isFlying).length;
+  const prob = vs.filter(v => problemsOf(v).length).length, paused = vs.filter(v => v.paused).length;
+  const bats = vs.map(v => v.battery).filter(b => b != null);
+  const avg = bats.length ? Math.round(bats.reduce((a, b) => a + b, 0) / bats.length) : null;
+  const low = bats.length ? Math.min(...bats) : null;
+  const html = !n ? '' : `<b>${n}</b> drone${n === 1 ? '' : 's'} · <b>${linked}</b> linked · <b>${fly}</b> flying`
+    + (paused ? ` · <b>${paused}</b> paused` : '')
+    + ` · <span class="${prob ? 'bad' : ''}"><b>${prob}</b> problem${prob === 1 ? '' : 's'}</span>`
+    + (avg != null ? ` · battery avg <b>${avg}%</b>, lowest <b class="${low < 30 ? 'bad' : ''}">${low}%</b>` : '');
+  if ($('fleetSum')._html !== html) { $('fleetSum').innerHTML = html; $('fleetSum')._html = html; }
+  const counts = { all: n, problems: prob, flying: fly, paused, ground: n - fly };
+  document.querySelectorAll('#fleetFilter button').forEach(b => {
+    const t = `${b.textContent.replace(/ \(\d+\)$/, '')}${b.dataset.f === 'all' ? '' : ` (${counts[b.dataset.f]})`}`;
+    if (b.textContent !== t) b.textContent = t;
+    b.classList.toggle('alert', b.dataset.f === 'problems' && prob > 0);
+  });
+  const gs = Object.keys(S.groups).sort();
+  const gh = '<option value="">All groups</option>' + gs.map(g => `<option ${g === S.fleetGroup ? 'selected' : ''}>${esc(g)}</option>`).join('');
+  if ($('fleetGroup')._html !== gh) { $('fleetGroup').innerHTML = gh; $('fleetGroup')._html = gh; }
+  $('fleetGroup').hidden = !gs.length;
+  // the search box and filters only matter once the list is longer than the screen
+  document.querySelector('.fleettools').classList.toggle('small', n <= 6);
+}
+$('fleetSearch').addEventListener('input', () => { S.fleetQuery = $('fleetSearch').value; renderFleet(); });
+$('fleetSearch').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const v = S.vehicles.find(fleetMatch);
+  if (v) focusDrone(v.sysid, true);
+});
+document.querySelectorAll('#fleetFilter button').forEach(b => b.onclick = () => {
+  S.fleetFilter = b.dataset.f;
+  document.querySelectorAll('#fleetFilter button').forEach(x => x.classList.toggle('on', x === b));
+  renderFleet();
+});
+$('fleetGroup').onchange = () => { S.fleetGroup = $('fleetGroup').value; renderFleet(); };
 function rank(v) {
   if (!v.connected || v.excluded) return 0;
   if (v.battery != null && v.battery < 30) return 1;
@@ -178,16 +270,18 @@ function rank(v) {
   return 3;
 }
 function linkChips(v) {
-  return Object.entries(v.links).map(([n, l]) =>
-    `<span class="lk ${l.age > 5 ? 'dead' : l.age > 2 ? 'stale' : ''}" data-tip="${esc(n)}: last heard ${l.age}s ago, ${l.loss}% lost">${esc(n)}</span>`).join('');
+  return Object.entries(v.links).map(([n, l]) => {
+    const r = l.radio;
+    const sig = r ? (r.src === 'sik' ? `, signal ${Math.round(Math.min(r.rssi, r.remrssi))} dBm, fade margin ${Math.round(Math.min(r.margin, r.remmargin))} dB`
+                                     : r.rssi != null ? `, signal ${Math.round(r.rssi)} dBm` : '') : '';
+    const weak = r && (r.src === 'sik' ? Math.min(r.margin, r.remmargin) < 10 : r.rssi != null && r.rssi < -75);
+    const cls = l.age > 5 ? 'dead' : l.age > 2 || l.loss >= 5 || weak ? 'stale' : '';
+    return `<span class="lk ${cls}" data-tip="${esc(n)}|Last heard ${l.age} s ago, ${l.loss}% lost in the last 10 s${sig}.">${esc(n)}</span>`;
+  }).join('');
 }
 function rowHtml(v) {
   const bat = v.battery == null ? '?' : v.battery;
-  const problems = [];
-  if (!v.connected) problems.push('no link');
-  if (v.excluded) problems.push(v.excluded);
-  if (v.prearm_ok === false && !v.armed) problems.push('pre-arm failing');
-  if (v.gps_fix < 3) problems.push('no GPS fix');
+  const problems = problemsOf(v).filter(p => p !== 'battery low');
   return `<input type="checkbox" data-sel="${v.sysid}" ${S.selected.has(v.sysid) ? 'checked' : ''} aria-label="Select ${esc(v.name)}">
     <span class="dot" style="background:${color(v.sysid)}"></span>
     <span class="name">${esc(v.name)}${v.group ? ` <span class="muted">· ${esc(v.group)}</span>` : ''}</span>
@@ -218,7 +312,12 @@ function renderFleet(force) {
     r.classList.toggle('bad', !v.connected || !!v.excluded);
     r.classList.toggle('paused', v.paused);
     r.classList.toggle('focus', S.focus === v.sysid);
+    r.hidden = !fleetMatch(v) && S.focus !== v.sysid;
   }
+  const shown = sorted.filter(v => fleetMatch(v)).length;
+  $('fleetNone').hidden = !S.vehicles.length || shown > 0;
+  $('fleetNone').textContent = 'No drone matches. Clear the search or pick All.';
+  renderFleetSummary();
   for (const id of Object.keys(rows)) if (!S.byId[id]) { rows[id].remove(); delete rows[id]; list._order = ''; }
   const order = sorted.map(v => v.sysid).join(',');
   if (list._order !== order) { for (const v of sorted) list.appendChild(rows[v.sysid]); list._order = order; }
@@ -230,7 +329,7 @@ $('vlist').addEventListener('click', (e) => {
   const row = e.target.closest('.v');
   if (row) focusDrone(+row.dataset.id, true);
 });
-$('selAll').onclick = () => { S.vehicles.forEach(v => S.selected.add(v.sysid)); for (const r of Object.values(rows)) r._html = ''; renderFleet(); renderScope(); renderDronePick(true, true); };
+$('selAll').onclick = () => { S.vehicles.filter(fleetMatch).forEach(v => S.selected.add(v.sysid)); for (const r of Object.values(rows)) r._html = ''; renderFleet(); renderScope(); renderDronePick(true, true); };
 $('selNone').onclick = () => { S.selected.clear(); for (const r of Object.values(rows)) r._html = ''; renderFleet(); renderScope(); renderDronePick(true, true); };
 $('setGroup').onclick = () => {
   const g = $('groupName').value.trim();
@@ -389,11 +488,13 @@ function onSnapshot(m) {
   S.byId = Object.fromEntries(m.vehicles.map(v => [v.sysid, v]));
   S.groups = m.groups;
   S.progress = m.progress;
-  $('links').innerHTML = m.links.map(l => `<span class="chip ${l.error ? 'bad' : l.age != null && l.age < 3 ? 'ok' : ''}" data-tip="${esc(l.name)}|${esc(l.error || `${l.rx} packets in`)}">${esc(l.name)}${l.error ? ' ✖' : ''}</span>`).join('');
+  S.uploads = m.uploads || {};
+  S.links = m.links;
+  renderHealth(m.links);
   renderFleet();
   renderScope();
   updateMarkers();
-  if (tick % 3 === 0) { renderDetail(false); updateProgress(); }
+  if (tick % 3 === 0) { renderDetail(false); updateProgress(); } else updateUploads();
   if (tick % 5 === 0) renderDronePick();
   const ids = new Set(scopeIds(scope()));
   const anyPaused = S.vehicles.some(v => ids.has(v.sysid) && (v.paused || (v.excluded && v.task)));
@@ -429,6 +530,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   // leaving a tab cancels any map targeting; a half-drawn shape is kept and can be continued
   if (S.tool && !(S.tool.k === 'draw' && b.dataset.tab === 'new')) setTool(null);
   renderDraft();
+  drawSimSpots();
   if (b.dataset.tab === 'swarm') renderSwarmTab(true);
 });
 /* ================================================================== planner
@@ -618,7 +720,9 @@ function setTool(t) {
     $('drawbar').hidden = false; drawPrompt(); renderDraft();
   } else {
     $('toolbar').hidden = false;
-    $('toolMsg').textContent = t.k === 'flyhere' ? `Fly here: click the map for ${targetLabel()}` : `Move ${S.byId[t.id]?.name || ''}: click the map`;
+    $('toolMsg').textContent = t.k === 'flyhere' ? `Fly here: click the map for ${targetLabel()}`
+      : t.k === 'simspot' ? (S.simLay.layout === 'custom' ? `Click spot ${S.simLay.spots.length + 1} of ${+$('simCount').value || 1}` : 'Click where the first drone stands')
+      : `Move ${S.byId[t.id]?.name || ''}: click the map`;
   }
   if (t.k === 'flyhere') { $('btnFlyHere').classList.add('primary'); $('btnFlyHere').textContent = 'Click the map… (Esc)'; }
 }
@@ -636,6 +740,7 @@ map.on('click', (e) => {
   const t = S.tool;
   if (!t) return;
   if (t.k === 'flyhere') { setTool(null); flyHereClick(e.latlng); }
+  else if (t.k === 'simspot') simSpotClick(e.latlng);
   else if (t.k === 'move') { setTool(null); askMove(t.id, e.latlng, null); }
   else if (t.k === 'draw') { S.draft.pending.pts.push([e.latlng.lat, e.latlng.lng]); saveDraft(); drawPrompt(); renderDraft(); }
 });
@@ -972,7 +1077,7 @@ function drawTargets() {
 function renderLayers() {
   const box = $('layers');
   if (!S.layers.length) { box.innerHTML = '<p class="muted">No plans yet. Open <b>New plan</b> to draw one.</p>'; return; }
-  box.innerHTML = S.layers.map(L_ => {
+  const card = (L_) => {
     const total = Object.values(L_.stats).reduce((a, s) => Math.max(a, s.est_time_s), 0);
     const p = L_.params;
     const drones = L_.drones.map(id => {
@@ -980,7 +1085,8 @@ function renderLayers() {
       return `<div class="d"><span class="dot" style="width:10px;height:10px;border-radius:50%;background:${color(id)}"></span>
         <span>${esc(S.byId[id]?.name || 'Drone ' + id)}</span>
         <span class="bar"><i id="pb-${L_.id}-${id}" style="width:0%"></i></span>
-        <span class="muted" id="pt-${L_.id}-${id}">${st.lanes ?? 0} lane${st.lanes === 1 ? '' : 's'} · ${fmtT(st.est_time_s || 0)}</span></div>`;
+        <span class="muted" id="pt-${L_.id}-${id}">${st.lanes ?? 0} lane${st.lanes === 1 ? '' : 's'} · ${fmtT(st.est_time_s || 0)}</span>
+        <span class="up" id="pu-${L_.id}-${id}"></span></div>`;
     }).join('');
     const btn = (act, label, cls = '', dis = false) => `<button class="sm ${cls}" data-l="${L_.id}" data-a="${act}" ${dis ? 'disabled' : ''}>${label}</button>`;
     return `<div class="layer ${L_.visible ? '' : 'hidden'}">
@@ -995,8 +1101,17 @@ function renderLayers() {
         ${L_.status === 'running' ? btn('abort', 'Stop: RTL', 'danger') : ''}
         ${['saved', 'uploaded'].includes(L_.status) ? btn('upload', L_.status === 'uploaded' ? 'Re-upload' : 'Upload') : ''}
         ${L_.status === 'uploaded' ? btn('launch', 'Launch', 'primary') : ''}
+        <span id="lf-${L_.id}"></span>
         ${L_.status !== 'running' ? btn('delete', 'Delete') : ''}
       </div></div>`;
+  };
+  const SECTIONS = [['running', 'Running', true], ['uploaded', 'Ready to launch', true], ['saved', 'Saved', true], ['done', 'Completed', false]];
+  const openDone = box.querySelector('details[data-sec="done"]')?.open;
+  box.innerHTML = SECTIONS.map(([st, title, open]) => {
+    const ls = S.layers.filter(l => l.status === st);
+    if (!ls.length) return '';
+    return `<details class="psec" data-sec="${st}" ${open || (st === 'done' && openDone) ? 'open' : ''}>
+      <summary>${title} <span class="muted">(${ls.length})</span></summary>${ls.map(card).join('')}</details>`;
   }).join('');
   updateProgress();
 }
@@ -1010,7 +1125,43 @@ function launchConfirmText(L_) {
     : lo.landing === 'battery' ? ' They land one at a time, lowest battery first.' : ' Each lands as soon as it finishes.';
   return `Launch '${L_.name}': ${who}${how} and fly ${n === 1 ? 'its mission' : 'their missions'}.${n > 1 ? land : ''} The area must be clear.`;
 }
+const UP_TXT = { queued: 'waiting', mission: 'sending mission', readback: 'checking', fence: 'sending fence',
+                 params: 'setting parameters', verified: '✓ verified', failed: '✗ failed' };
+function uploadInfo(L_) {
+  const st = (S.uploads || {})[L_.id] || {};
+  const per = L_.drones.map(id => st[id]);
+  return { st, busy: per.some(x => x && !['verified', 'failed'].includes(x.step)),
+           failed: L_.drones.filter(id => st[id]?.step === 'failed'),
+           ok: L_.drones.filter(id => st[id]?.step === 'verified') };
+}
+function updateUploads() {
+  for (const L_ of S.layers) {
+    const u = uploadInfo(L_);
+    const show = ['saved', 'uploaded'].includes(L_.status);
+    for (const id of L_.drones) {
+      const el = $(`pu-${L_.id}-${id}`);
+      if (!el) continue;
+      const x = u.st[id];
+      let html = '';
+      if (show && x) {
+        const n = x.of && ['mission', 'readback', 'fence'].includes(x.step) ? ` ${x.n}/${x.of}` : '';
+        html = `<span class="upst ${x.step}" ${x.error ? `data-tip="Upload failed|${esc(x.error)}"` : ''}>${UP_TXT[x.step] || x.step}${n}${x.error ? ': ' + esc(x.error) : ''}</span>`;
+        if (x.step === 'failed' && !u.busy) html += ` <button class="sm" data-l="${L_.id}" data-a="retry" data-id="${id}">Retry</button>`;
+      }
+      if (el._html !== html) { el.innerHTML = html; el._html = html; }
+    }
+    const b = document.querySelector(`[data-l="${L_.id}"][data-a="upload"]`);
+    if (b) { b.disabled = u.busy; b.textContent = u.busy ? 'Uploading…' : (L_.status === 'uploaded' ? 'Re-upload' : 'Upload'); }
+    const lf = $(`lf-${L_.id}`);
+    if (lf) {
+      const html = L_.status === 'saved' && !u.busy && u.failed.length && u.ok.length
+        ? `<button class="sm" data-l="${L_.id}" data-a="dropfail" data-tip="Launch without them|Takes the ${u.failed.length} failed drone(s) out of this plan so the ${u.ok.length} verified drone(s) can launch. Their cells are not flown.">Leave out failed (${u.failed.length})</button>` : '';
+      if (lf._html !== html) { lf.innerHTML = html; lf._html = html; }
+    }
+  }
+}
 function updateProgress() {
+  updateUploads();
   for (const L_ of S.layers) {
     const pr = S.progress[L_.id] || {};
     for (const id of L_.drones) {
@@ -1033,6 +1184,13 @@ $('layers').addEventListener('click', async (e) => {
   else if (a === 'vis') call('set_visible', { layer_id: L_.id, visible: !L_.visible });
   else if (a === 'delete') confirmBox(`Delete plan '${L_.name}'?`, () => call('delete_layer', { layer_id: L_.id }), 'Delete');
   else if (a === 'upload') { b.disabled = true; b.textContent = 'Uploading…'; await call('upload', { layer_id: L_.id, fences: true }); }
+  else if (a === 'retry') { b.disabled = true; await call('upload', { layer_id: L_.id, fences: true, only: [+b.dataset.id] }); }
+  else if (a === 'dropfail') {
+    const u = uploadInfo(L_);
+    confirmBox(`Leave ${u.failed.map(id => S.byId[id]?.name || 'Drone ' + id).join(', ')} out of '${L_.name}'? `
+      + `${u.ok.length} verified drone(s) stay and can launch. The cells of the drones left out are not flown.`,
+      () => call('drop_failed', { layer_id: L_.id }), 'Leave out');
+  }
   else if (a === 'launch') confirmBox(launchConfirmText(L_), () => call('launch', { layer_id: L_.id }), 'Launch');
   else if (a === 'abort') confirmBox(`Stop '${L_.name}' and send its drones home (RTL)?`, () => call('abort', { layer_id: L_.id }), 'Stop and RTL');
 });
@@ -1068,13 +1226,85 @@ function setEngine(e) {
 }
 document.querySelectorAll('#engSeg button').forEach(b => b.onclick = () => setEngine(b.dataset.eng));
 setEngine('fast');
-$('simHere').onclick = () => { const c = map.getCenter(); $('simLat').value = c.lat.toFixed(6); $('simLon').value = c.lng.toFixed(6); };
+/* -- launch spots: where simulated drones stand, shown on the map before they exist -- */
+const SIMLAY_KEY = 'swarmctl.simlayout';
+S.simLay = { layout: 'row', spacing: 6, heading: 90, spots: [] };
+try { Object.assign(S.simLay, JSON.parse(localStorage.getItem(SIMLAY_KEY) || '{}')); } catch (e) {}
+const gSimPrev = L.layerGroup().addTo(map);
+function moveLL(p, north, east) {
+  const R = 6378137;
+  return [p[0] + north / R * 180 / Math.PI, p[1] + east / (R * Math.cos(p[0] * Math.PI / 180)) * 180 / Math.PI];
+}
+function simSpots() {
+  const n = Math.max(1, +$('simCount').value || 1), lay = S.simLay;
+  if (lay.layout === 'custom') return lay.spots.slice(0, n);
+  const site = [+$('simLat').value, +$('simLon').value], sp = Math.max(2, +lay.spacing || 6);
+  const h = (+lay.heading || 0) * Math.PI / 180, ux = [Math.cos(h), Math.sin(h)], vx = [Math.cos(h + Math.PI / 2), Math.sin(h + Math.PI / 2)];
+  const cols = lay.layout === 'grid' ? Math.ceil(Math.sqrt(n)) : n;
+  return Array.from({ length: n }, (_, i) => {
+    const a = (i % cols) * sp, b = Math.floor(i / cols) * sp;   // along the row, then rows behind it
+    return moveLL(site, a * ux[0] + b * vx[0], a * ux[1] + b * vx[1]);
+  });
+}
+function saveSimLay() { try { localStorage.setItem(SIMLAY_KEY, JSON.stringify(S.simLay)); } catch (e) {} }
+function spotIcon(n) { return L.divIcon({ className: 'spot', html: `<span>${n}</span>`, iconSize: [20, 20], iconAnchor: [10, 10] }); }
+function drawSimSpots() {
+  gSimPrev.clearLayers();
+  const lay = S.simLay, custom = lay.layout === 'custom', n = +$('simCount').value || 0;
+  $('simSpW').hidden = custom; $('simHdW').hidden = custom; $('simClearSpots').hidden = !custom;
+  $('simLat').parentElement.hidden = custom;
+  const spots = simSpots();
+  $('simSpotInfo').textContent = custom ? `· ${spots.length} of ${n} placed` : '';
+  if ($('tab-sim').hidden || (S.sim && S.sim.running)) return;
+  spots.forEach((p, i) => {
+    const m = L.marker(p, { icon: spotIcon(S.sim ? (S.sim.next_sysid || 1) + i : i + 1), draggable: true, keyboard: false, zIndexOffset: 1500 }).addTo(gSimPrev);
+    m.on('dragend', () => {
+      const ll = m.getLatLng();
+      if (custom) lay.spots[i] = [ll.lat, ll.lng];
+      else {                     // dragging any spot moves the whole layout
+        const d = [ll.lat - p[0], ll.lng - p[1]];
+        $('simLat').value = (+$('simLat').value + d[0]).toFixed(7); $('simLon').value = (+$('simLon').value + d[1]).toFixed(7);
+      }
+      saveSimLay(); drawSimSpots();
+    });
+  });
+}
+function applySimLayUI() {
+  $('simLayout').value = S.simLay.layout; $('simSpacing').value = S.simLay.spacing; $('simHeading').value = S.simLay.heading;
+  drawSimSpots();
+}
+$('simLayout').onchange = () => { S.simLay.layout = $('simLayout').value; saveSimLay(); drawSimSpots(); };
+$('simSpacing').oninput = () => { S.simLay.spacing = +$('simSpacing').value; saveSimLay(); drawSimSpots(); };
+$('simHeading').oninput = () => { S.simLay.heading = +$('simHeading').value; saveSimLay(); drawSimSpots(); };
+['simLat', 'simLon', 'simCount'].forEach(id => $(id).addEventListener('input', drawSimSpots));
+$('simClearSpots').onclick = () => { S.simLay.spots = []; saveSimLay(); drawSimSpots(); };
+$('simPick').onclick = () => {
+  if (S.tool?.k === 'simspot') return setTool(null);
+  if (S.simLay.layout === 'custom' && S.simLay.spots.length >= (+$('simCount').value || 1)) S.simLay.spots = [];
+  setTool({ k: 'simspot' });
+};
+function simSpotClick(ll) {
+  if (S.simLay.layout === 'custom') {
+    S.simLay.spots.push([ll.lat, ll.lng]);
+    const n = +$('simCount').value || 1;
+    if (S.simLay.spots.length >= n) setTool(null);
+    else $('toolMsg').textContent = `Click spot ${S.simLay.spots.length + 1} of ${n}`;
+  } else {
+    $('simLat').value = ll.lat.toFixed(7); $('simLon').value = ll.lng.toFixed(7);
+    setTool(null);
+  }
+  saveSimLay(); drawSimSpots();
+}
+$('simHere').onclick = () => { const c = map.getCenter(); $('simLat').value = c.lat.toFixed(7); $('simLon').value = c.lng.toFixed(7); drawSimSpots(); };
 $('simStart').onclick = async () => {
+  const n = +$('simCount').value, spots = simSpots();
+  if (S.simLay.layout === 'custom' && spots.length < n)
+    return addEvent({ level: 'warn', t: Date.now() / 1000, text: `Place all ${n} launch spots first (${spots.length} placed), or pick Row or Grid.` });
   $('simStart').disabled = true;
-  const r = await call('sim_start', { engine: S.engine, count: +$('simCount').value, groups: +$('simGroups').value,
-    speedup: +$('simSpeed').value, lat: +$('simLat').value, lon: +$('simLon').value, dual: $('simDual').checked });
+  const r = await call('sim_start', { engine: S.engine, count: n, groups: +$('simGroups').value,
+    speedup: +$('simSpeed').value, lat: spots[0][0], lon: spots[0][1], dual: $('simDual').checked, homes: spots });
   $('simStart').disabled = false;
-  if (r.ok) { S.fitted = false; }
+  if (r.ok) { S.fitted = false; gSimPrev.clearLayers(); }
 };
 $('simStop').onclick = () => confirmBox('Stop the simulation? Simulated drones disappear from the fleet.', () => call('sim_stop'), 'Stop');
 $('simSpeed').onchange = () => { if (S.sim && S.sim.running) call('sim_speed', { speedup: +$('simSpeed').value }); };
@@ -1092,6 +1322,7 @@ function renderSim(sim) {
   } else { st.classList.remove('on'); st.textContent = 'No simulation running.'; }
   $('simStart').disabled = sim.running;
   $('simStop').disabled = !sim.running;
+  if (S._simRunning !== sim.running) { S._simRunning = sim.running; drawSimSpots(); }
   const t = sim.sitl;
   $('sitlFound').innerHTML = t.binary ? `✔ Using ArduCopter SITL at <b>${esc(t.binary)}</b>`
     : '<span class="warn">No ArduCopter SITL build found yet.</span> Point to one below (for example the one Mission Planner downloads for its simulator), or download one.';
@@ -1101,6 +1332,7 @@ function renderSim(sim) {
   $('sitlDl').disabled = d.active;
   if (!simInit) {
     simInit = true;
+    applySimLayUI();
     $('sitlPath').value = t.path || '';
     $('sitlUrl').value = t.download_url || '';
     if (sim.running) { $('simSpeed').value = String(sim.speedup); setEngine(sim.engine); }
@@ -1329,9 +1561,31 @@ function drawRunTargets() {
   }
 }
 
-/* ------------------------------------------------------------------ connections */
-let connKind = 'serial', connTimer = null;
-$('btnConn').onclick = () => { $('connDlg').showModal(); refreshConn(); connTimer = setInterval(refreshConn, 2000); };
+/* ------------------------------------------------------------------ link health strip */
+const LVL = { bad: 0, warn: 1, idle: 2, ok: 3 };
+function linkText(l) {
+  const r = l.radio;
+  const sig = r ? (r.src === 'sik' ? ` · ${Math.round(Math.min(r.rssi, r.remrssi))} dBm, ${Math.round(Math.min(r.margin, r.remmargin))} dB margin`
+                                   : r.rssi != null ? ` · ${Math.round(r.rssi)} dBm` : '') : '';
+  return { short: `${l.drones.length} drone${l.drones.length === 1 ? '' : 's'} · ${Math.round(l.pps)}/s · ${l.loss}% lost${sig}`, sig };
+}
+function renderHealth(links) {
+  const box = $('healthChips'), sorted = [...links].sort((a, b) => LVL[a.level] - LVL[b.level] || a.name.localeCompare(b.name));
+  const html = sorted.map(l => `<span class="hl ${l.level}"><i></i><b>${esc(l.name)}</b><span class="m">${esc(l.level === 'idle' ? 'nothing heard yet' : linkText(l).short)}</span>${l.why && l.level !== 'idle' ? ` <span>${esc(l.why)}</span>` : ''}</span>`).join('');
+  if (box._html !== html) { box.innerHTML = html; box._html = html; }
+  const nb = links.filter(l => l.level === 'bad').length, nw = links.filter(l => l.level === 'warn').length;
+  const worst = nb ? 'bad' : nw ? 'warn' : 'ok';
+  $('health').className = worst;
+  $('healthSum').textContent = !links.length ? 'No links: open Connections'
+    : nb ? `${nb} link${nb > 1 ? 's' : ''} failing` + (nw ? `, ${nw} weak` : '')
+    : nw ? `${nw} link${nw > 1 ? 's' : ''} weak` : `Links OK (${links.length})`;
+}
+$('health').onclick = () => $('btnConn').click();
+
+/* ------------------------------------------------------------------ connections page */
+let connKind = 'serial', connTimer = null, connBusy = false;
+const connPick = new Set();
+$('btnConn').onclick = () => { $('connDlg').showModal(); refreshConn(); connTimer = setInterval(refreshConn, 1500); };
 $('connClose').onclick = () => $('connDlg').close();
 $('connDlg').addEventListener('close', () => clearInterval(connTimer));
 $('connRefresh').onclick = refreshConn;
@@ -1347,24 +1601,89 @@ document.querySelectorAll('#connSeg button').forEach(b => b.onclick = () => {
   $('connHint').textContent = connHints[connKind];
 });
 $('connHint').textContent = connHints.serial;
+const droneTag = (s) => `<span class="dot" style="background:${color(s)}"></span> ${esc(S.byId[s]?.name || 'Drone ' + s)}`;
+function portRow(p) {
+  let found, status, cls = '';
+  if (p.link) { found = p.drones.length ? p.drones.map(droneTag).join(', ') : '<span class="muted">none yet</span>'; status = `<span class="lvl ok">connected</span> <span class="muted">${esc(p.link)}</span>`; cls = 'on'; }
+  else if (p.probing) { found = '<span class="muted">listening…</span>'; status = ''; }
+  else if (p.found != null) { found = `${droneTag(p.found)} <span class="muted">@ ${p.baud}</span>`; status = '<span class="muted">found, not connected</span>'; }
+  else if (p.error) { found = '—'; status = `<span class="bad">${esc(p.error)}</span>`; }
+  else if (p.scanned) { found = '<span class="muted">no drone heard</span>'; status = `<span class="muted">${p.radio ? 'radio not paired, or drone off?' : 'not MAVLink'}</span>`; }
+  else { found = '<span class="muted">not scanned</span>'; status = ''; }
+  const kind = p.radio ? 'telemetry radio' : p.autopilot ? 'flight controller (USB)' : '';
+  const box = p.link ? '' : `<input type="checkbox" data-pp="${esc(p.device)}" ${connPick.has(p.device) || (p.found != null && !connPick.size) ? 'checked' : ''} aria-label="Pick ${esc(p.device)}">`;
+  return `<tr class="${cls}"><td>${box}</td><td><b>${esc(p.device)}</b></td><td>${esc(p.description)}${kind ? `<div class="det">${kind}</div>` : ''}</td>
+    <td class="found">${found}</td><td>${status}</td>
+    <td>${p.link ? `<button class="sm" data-rm="${esc(p.link)}">Disconnect</button>` : ''}</td></tr>`;
+}
 async function refreshConn() {
   const r = await rpc('connections');
   if (!r.ok) return;
   const st = r.result;
+  S.conn = st;
+  $('setAutoRadios').checked = st.settings.auto_radios;
+  $('setWifiDisc').checked = st.settings.wifi_discovery;
+  const ph = st.ports.map(portRow).join('') || '<tr><td colspan="6" class="muted">No USB serial ports. Plug in the SiK ground radios (one per drone).</td></tr>';
+  if ($('portRows')._html !== ph) { $('portRows').innerHTML = ph; $('portRows')._html = ph; }
+  const ago = st.announced ? Math.max(0, Math.round(Date.now() / 1000 - st.announced)) : null;
+  $('wifiInfo').textContent = st.settings.wifi_discovery
+    ? `Listening on UDP 14550. Announcing to ${st.broadcast.join(', ')}${ago != null ? ` (last ${ago} s ago)` : ''}. Bridges in Wi-Fi client mode on the same network join by themselves.`
+    : 'Automatic discovery is off. Bridges still connect if their UDP target is set to this computer, or with Add by IP.';
+  const bh = st.bridges.map(b => `<tr><td><b>${esc(b.addr)}</b><div class="det">${esc(b.link)}</div></td>
+      <td>${b.drones.length ? b.drones.map(droneTag).join(', ') : '<span class="muted">no drone yet</span>'}</td>
+      <td>${b.rssi != null ? `${Math.round(b.rssi)} dBm` : '<span class="muted">—</span>'}</td>
+      <td>${b.age < 3 ? '<span class="lvl ok">now</span>' : `<span class="lvl warn">${b.age} s ago</span>`}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">No bridges heard yet.</td></tr>';
+  if ($('bridgeRows')._html !== bh) { $('bridgeRows').innerHTML = bh; $('bridgeRows')._html = bh; }
+  const health = Object.fromEntries((S.links || []).map(l => [l.name, l]));
   $('connRows').innerHTML = st.links.map(l => {
-    const status = l.error ? `<span class="warn">${esc(l.error)}</span>` : l.age == null ? '<span class="muted">waiting for data</span>'
-      : l.age < 3 ? `receiving · ${l.rx} packets` : `<span class="warn">quiet for ${l.age}s</span>`;
+    const h = health[l.name];
+    const hs = l.error ? `<span class="bad">${esc(l.error)}</span>` : h ? `<span class="lvl ${h.level}">${h.level === 'idle' ? 'waiting for data' : h.level === 'ok' ? 'good' : h.level === 'warn' ? 'weak' : 'failing'}</span>
+      <div class="det">${h.level === 'idle' ? '' : esc(linkText(h).short)}${h.why ? ' · ' + esc(h.why) : ''}</div>` : '';
     return `<tr><td><b>${esc(l.name)}</b><div class="det">${esc(l.detail || l.kind)}${l.saved ? '' : ' · this session only'}</div></td>
-      <td>${status}</td><td>${l.drones.length ? l.drones.map(s => `<span class="dot" style="background:${color(s)}"></span> ${s}`).join(' ') : '<span class="muted">none</span>'}</td>
+      <td>${hs}</td><td>${l.drones.length ? l.drones.map(droneTag).join(' ') : '<span class="muted">none</span>'}</td>
       <td><button class="sm" data-rm="${esc(l.name)}">Disconnect</button></td></tr>`;
   }).join('') || '<tr><td colspan="4" class="muted">No connections.</td></tr>';
+  if (!connBusy && st.scanning) $('connState').textContent = 'Listening on the ports…';
+  $('connAll').disabled = $('connScan').disabled = connBusy || st.scanning;
   const cur = $('connPort').value;
   $('connPort').innerHTML = st.ports.map(p => `<option value="${esc(p.device)}">${esc(p.device)} · ${esc(p.description)}${p.radio ? ' (radio?)' : p.autopilot ? ' (autopilot USB)' : ''}</option>`).join('')
     || '<option value="">No serial ports found</option>';
   if (st.ports.some(p => p.device === cur)) $('connPort').value = cur;
   if (!$('connBaud').options.length) $('connBaud').innerHTML = st.bauds.map(b => `<option ${b === 57600 ? 'selected' : ''}>${b}</option>`).join('');
 }
-$('connRows').addEventListener('click', (e) => {
+async function connRun(label, op, args = {}) {
+  connBusy = true; $('connAll').disabled = $('connScan').disabled = true;
+  $('connState').textContent = label;
+  setTimeout(refreshConn, 300);
+  const r = await call(op, args);
+  connBusy = false;
+  if (r.ok && op === 'conn_connect_all') {
+    const c = r.result.connected, f = Object.entries(r.result.failed || {});
+    $('connState').textContent = c.length ? `Connected ${c.length}: ${c.map(x => 'drone ' + x.sysid).join(', ')}` + (f.length ? ` · ${f.length} failed` : '')
+      : 'No new drones found on the USB ports.' + (f.length ? ` ${f.length} failed.` : '');
+  } else if (r.ok) $('connState').textContent = 'Scan finished.';
+  connPick.clear();
+  refreshConn();
+}
+$('connAll').onclick = () => connRun('Listening on every port for a few seconds…', 'conn_connect_all');
+$('connScan').onclick = () => connRun('Listening on every port for a few seconds…', 'conn_scan');
+$('connSel').onclick = () => {
+  const devs = [...document.querySelectorAll('[data-pp]:checked')].map(i => i.dataset.pp);
+  if (!devs.length) return ($('connState').textContent = 'Tick the ports to connect.');
+  connRun(`Connecting ${devs.length} port(s)…`, 'conn_connect_all', { devices: devs });
+};
+$('portRows').addEventListener('change', (e) => {
+  const c = e.target.closest('[data-pp]'); if (!c) return;
+  if (!connPick.size) document.querySelectorAll('[data-pp]:checked').forEach(i => connPick.add(i.dataset.pp));
+  c.checked ? connPick.add(c.dataset.pp) : connPick.delete(c.dataset.pp);
+  $('portRows')._html = '';
+});
+$('setAutoRadios').onchange = async (e) => { await call('conn_settings', { auto_radios: e.target.checked }); refreshConn(); };
+$('setWifiDisc').onchange = async (e) => { await call('conn_settings', { wifi_discovery: e.target.checked }); refreshConn(); };
+$('wifiNow').onclick = async () => { await call('conn_announce'); refreshConn(); };
+$('bridgeAdd').onclick = async () => { const r = await call('conn_add_bridge', { ip: $('bridgeIp').value }); if (r.ok) { $('bridgeIp').value = ''; refreshConn(); } };
+for (const id of ['connRows', 'portRows']) $(id).addEventListener('click', (e) => {
   const b = e.target.closest('[data-rm]'); if (!b) return;
   confirmBox(`Disconnect ${b.dataset.rm}? Drones only on this link will drop out (they keep flying on their own failsafes).`,
     async () => { await call('conn_remove', { name: b.dataset.rm }); refreshConn(); }, 'Disconnect');
@@ -1376,7 +1695,7 @@ $('connAdd').onclick = async () => {
   const r = await call('conn_add', { spec });
   if (r.ok) refreshConn();
 };
-window.swarmctl = { S, map, markers, $ };   // for automated UI tests and the browser console
+window.swarmctl = { S, map, markers, $, updateUploads };   // for automated UI tests and the browser console
 
 /* ------------------------------------------------------------------ hover tips
    Any element with data-tip="Title|Body" explains itself after a short hover. Off with the

@@ -31,9 +31,14 @@ class Link:
         self.tx_bytes = 0
         self.last_rx = 0.0
         self.error = ""
+        self.radio: dict | None = None       # last RADIO_STATUS on this link (any drone)
+        from collections import deque
+        self.rate_hist = deque([(time.monotonic(), 0)], maxlen=8)
 
     def pack(self, msg) -> bytes:
-        return msg.pack(self.encoder)
+        buf = msg.pack(self.encoder)
+        self.encoder.seq = (self.encoder.seq + 1) % 256     # pack() alone does not advance it
+        return buf
 
     async def open(self):  # pragma: no cover - interface
         raise NotImplementedError
@@ -82,6 +87,7 @@ class UdpLink(Link):
         self.targets = targets or []        # optional fixed peers to send to (e.g. bridge in AP mode)
         self.parsers: dict[tuple, object] = {}
         self.heard: dict[tuple, float] = {}  # peer -> last time a packet came from it
+        self.ignore_self: set[tuple] = set()  # our own address: a broadcast we send comes back to us
         self.last_error = ""
         self.transport = None
 
@@ -113,6 +119,8 @@ class UdpLink(Link):
             self.heard.pop(a, None)
 
     def _rx(self, data, addr):
+        if addr in self.ignore_self:
+            return
         p = self.parsers.get(addr)
         if p is None:
             p = self.parsers[addr] = mavlink.MAVLink(None)

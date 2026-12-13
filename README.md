@@ -28,7 +28,7 @@ Open the **Simulate** tab. Nothing needs to be started by hand.
 | Swarms | Splits them into that many groups ("Swarm 1", "Swarm 2", …). Each group can be paused, planned and commanded on its own using *Command target*. |
 | Sim speed | How fast simulated time runs (0.5–10×). You can change it while running. |
 | Two links | Puts each drone on two links, like SiK + Wi-Fi. |
-| Start location | Where the drones spawn. **Use map centre** takes it from the map. |
+| Launch spots | **Row** or **Grid** with a spacing and direction, or **Click each spot** to put every drone where it will stand in the field. **Place on map** sets them by clicking; numbered markers show where each drone will appear before you start, and can be dragged. The simulated drones start exactly there. |
 
 **Mission flying speed** is not a simulator setting. It belongs to each plan (**New plan → Speed**, m/s) and is sent to the drones as part of their mission, both in simulation and for real.
 
@@ -55,7 +55,7 @@ Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim
    * Take-off: **Wait until clear** (default: each drone takes off once the one before is a set distance from its launch spot), **Fixed gap** (one every N seconds) or **Waves** (N together, then a pause).
    * Landing: **One at a time** (default: drones hold at their transit height and land in arrival order), **Lowest battery first** (same queue, emptiest first) or **As they finish**. A drone held in the queue lands on its own after a timeout if the laptop link is lost.
 
-The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. The preview is only a look; nothing is stored until **Save plan**, which plans it again on the server, checks separation, and adds it to **Plans**. Then **Upload** (every mission is read back and compared) and **Launch**. On the map, a dotted line from each drone points to the waypoint it is flying to now.
+The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. The preview is only a look; nothing is stored until **Save plan**, which plans it again on the server, checks separation, and adds it to **Plans**. Then **Upload**: each drone's row on the plan card shows its own step (sending mission 34/80, checking, sending fence, ✓ verified, or ✗ failed with the reason). A failed drone gets **Retry**, which re-sends only that drone; **Leave out failed** takes failed drones out of the plan so the rest can launch (their cells are not flown). Launch stays disabled until every drone is verified. Plans are grouped as *Running*, *Ready to launch*, *Saved* and *Completed*. On the map, a dotted line from each drone points to the waypoint it is flying to now.
 
 Before saving, the separation check flies every planned path in time, using the take-off and landing order, and flags any two drones that come within 10 m sideways and 4 m vertically. It takes about 2 ms for 5 drones, 13 ms for 24 and 160 ms for 100.
 
@@ -72,6 +72,10 @@ Select a drone in the fleet list or on the map. If it is flying and holding (LOI
 A drone flying a mission has to be paused first. Followers in a formation can't be dragged (move the leader). Moves are limited to 2 km, and switching modes on the RC cancels the move.
 
 *One drone* mode plans a single drone with its own area, mission type and settings. Plans are layers: they stay on the map side by side, so different drones can do different jobs. Areas more than 10 km from a drone's home are refused.
+
+## Big fleets
+
+Once there are more than 6 drones, the Fleet list gets a search box (name, ID or group; Enter selects the first match), filters (*Problems*, *Flying*, *Paused*, *On ground*, a group) and a one-line summary: drones, linked, flying, paused, problems, average and lowest battery. With 13 or more drones, drones that overlap on the map when zoomed out merge into a numbered bubble, ringed red if one has a problem; click it to zoom in. Zoomed in close, they never merge.
 
 ## Tips
 
@@ -91,15 +95,29 @@ The result is `dist/swarmctl` (`dist/swarmctl.exe` on Windows), a single file of
 
 ## Connecting real drones
 
-Click **Connections…** in the top bar. Connections you add are saved and reopened every time swarmctl starts.
+Click **Connections…** in the top bar (or the link health strip under it). Connections are saved and reopened every time swarmctl starts.
 
-* **SiK radio (USB):** pick the COM port of each ground radio (57600 baud unless you changed `SERIALx_BAUD`). Add one per radio. You don't need to know which radio is which drone: drones are identified by their system ID.
-* **WiFi / UDP:** listens on a port (14550 is set up by default). ESP32 DroneBridges in **client mode** on the same router as the laptop send here, and every drone can share the one port. *Also send to* is for a bridge that only talks to a fixed address.
-* **TCP:** connects to a bridge's TCP server (DroneBridge: port 5760). One per bridge.
-* A drone heard on more than one link shows a chip for each. Commands go out on the healthiest link; emergency commands (Pause, RTL, Land, Kill) go out on all of them.
-* Only one program can listen on UDP 14550. **Close Mission Planner or QGroundControl first**, or swarmctl shows "port 14550 is used by another program". On Windows, allow swarmctl through the firewall when asked, or Wi-Fi drones won't get through.
+* **Connect all.** swarmctl listens on every USB serial port for a few seconds (57600, then 115200 baud), finds which drone answers on each, and connects them all, lowest system ID first. You never need to know which COM port is which drone. **Scan ports** shows what is behind each port without connecting; tick ports and **Connect checked** to pick some.
+* **Radios connect themselves when plugged in** (on by default). Only ports that look like a telemetry radio (FTDI, CP210x, …) or a flight controller are touched; opening another USB serial device could reset it.
+* **Wi-Fi bridges find themselves** (on by default). Every 3 s swarmctl broadcasts one small GCS heartbeat on UDP 14550. A DroneBridge ESP32 in Wi-Fi client mode adds whoever sends it a packet on port 14550 as a receiver, so every bridge on the same network starts sending its drone's telemetry here with no per-bridge setup. **Add by IP** is for a bridge the broadcast can't reach (another subnet, or a router that blocks broadcasts).
+* A drone heard on more than one link shows a chip for each. Commands go out on the healthiest link (lowest loss over the last 10 s); emergency commands (Pause, RTL, Land, Kill) go out on all of them.
+* Only one program can listen on UDP 14550. **Close Mission Planner or QGroundControl first.** On Windows, allow swarmctl through the firewall when asked, or Wi-Fi drones won't get through.
+* **Add a connection by hand** (at the bottom of the page) still offers a single serial port, a UDP port, or TCP to a bridge's server (DroneBridge: port 5760).
 
 Command line, for a session only: `swarmctl --serial COM5 --serial COM6:57600 --tcp 192.168.2.1:5760 --udp 14551`.
+
+### Link health
+
+The strip under the top bar shows every link: drones on it, packets a second, packets lost in the last 10 s, and the radio's own signal report (RADIO_STATUS). SiK radios report signal and noise, so swarmctl shows the **fade margin** (signal above noise): under 10 dB is amber, under 5 dB red. A DroneBridge reports Wi-Fi signal in dBm: under −75 dBm amber, under −85 dBm red. Over 5 % loss is amber, over 20 % red. Each drone's link chips in the Fleet list show the same for that drone.
+
+### How a DroneBridge fits in
+
+```
+flight controller ──UART (MAVLink 2)──> ESP32-C5 DroneBridge ──Wi-Fi──> router ──> laptop: swarmctl, UDP 14550
+                                         (client mode)                            one port for every bridge
+```
+
+Set each bridge to **Wi-Fi client mode** on your field router, its serial protocol to **MAVLink**, and the flight controller's port to `SERIALx_PROTOCOL = 2` at the bridge's baud rate. swarmctl does the rest. The bridges also send a RADIO_STATUS with their Wi-Fi signal, which the health strip shows. Standard Wi-Fi reaches about 150 m; for range, DroneBridge's ESP-NOW long-range mode with one ground ESP32 plugged into the laptop by USB shows up as one serial port carrying many drones.
 
 ### Drone setup checklist
 
@@ -257,4 +275,4 @@ SITL drones can also be started outside the program: `python tools/sitl_fleet.py
 * At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.
 * Battery sorties, handing a dropped drone's lanes to another drone, a gradual speed ramp on Resume, and camera presets (lane spacing is set by hand for now).
 * SiK radios and ESP32 bridges haven't been tested on real hardware yet. The dual-link logic has been exercised with the simulator.
-* From the UI review: simulated launch spots placed on the map, Plans grouped as Running / Ready / Drafts / Completed, fleet search and filters with map clustering for big fleets, a persistent connection-health strip, and per-drone upload status next to each plan.
+* Nothing in the Connections page has been tried with real SiK radios or DroneBridge bridges yet. Port probing is tested with a pseudo-terminal standing in for a radio, and the Wi-Fi broadcast with a stand-in bridge.

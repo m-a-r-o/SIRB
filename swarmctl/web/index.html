@@ -15,8 +15,7 @@
 <body>
 <header id="bar">
   <div class="brand">swarmctl</div>
-  <div id="links" class="links"></div>
-  <button id="btnConn" class="sm" data-tip="SiK radios, WiFi bridges and other links">Connections…</button>
+  <button id="btnConn" class="sm" data-tip="Connections|SiK radios, Wi-Fi bridges and other links. Connect all, plug-and-play radios, link health.">Connections…</button>
   <div class="spacer"></div>
   <label class="scope" data-tip="Command target|Which drones the top-bar buttons and the Swarm tab act on. Confirmations list the exact drones.">Command target
     <select id="scope"></select>
@@ -30,16 +29,27 @@
   <button id="btnQuit" class="ghost sm" data-tip="Stop simulations and close swarmctl">Quit</button>
 </header>
 
+<div id="health" data-tip="Link health|Every radio and Wi-Fi link: drones on it, packets a second, packets lost in the last 10 s, and radio signal. Amber or red means act now: move the antenna or the laptop, or pause the drones on that link. Click for Connections."><span class="hl-sum" id="healthSum">No links</span><div id="healthChips"></div></div>
 <main>
   <aside id="fleet">
     <div class="ph">
       <h2>Fleet <span id="fleetCount" class="muted"></span></h2>
       <div class="row">
-        <button id="selAll" class="sm" data-tip="Check all|Ticks every drone. Ticked drones are used by Command target: Checked drones, and by Use checked in New plan.">Check all</button>
+        <button id="selAll" class="sm" data-tip="Check all|Ticks every drone shown (a search or filter limits it). Ticked drones are used by Command target: Checked drones, and by Use checked in New plan.">Check all</button>
         <button id="selNone" class="sm">Clear</button>
       </div>
     </div>
+    <div class="fleettools">
+      <input id="fleetSearch" type="search" placeholder="Find a drone: name or ID" aria-label="Find a drone">
+      <div class="seg fseg" id="fleetFilter">
+        <button data-f="all" class="on">All</button><button data-f="problems">Problems</button><button data-f="flying">Flying</button>
+        <button data-f="paused">Paused</button><button data-f="ground">On ground</button>
+      </div>
+      <select id="fleetGroup" aria-label="Show one group" hidden></select>
+      <div id="fleetSum" class="fsum"></div>
+    </div>
     <div id="vlist"></div>
+    <p id="fleetNone" class="hint" style="padding:0 12px" hidden></p>
     <div class="groupbox">
       <input id="groupName" placeholder="Group name" maxlength="30">
       <button id="setGroup" class="sm" data-tip="Group|Gives the checked drones a group name. Groups appear in Command target and in New plan.">Group checked</button>
@@ -202,12 +212,22 @@
         <label class="chk" id="dualWrap"><input type="checkbox" id="simDual"> Two links per drone</label>
       </div>
 
-      <div class="f"><span>Launch site</span>
-        <div class="row">
-          <input id="simLat" type="number" step="any" value="-35.3632" aria-label="Latitude" style="flex:1">
-          <input id="simLon" type="number" step="any" value="149.1652" aria-label="Longitude" style="flex:1">
+      <div class="f"><span>Launch spots <span class="muted" id="simSpotInfo"></span></span>
+        <div class="pgrid">
+          <label data-tip="Layout|Row: drones in a line. Grid: a block of rows. Click each spot: put every drone exactly where it will stand in the field.">Layout
+            <select id="simLayout"><option value="row">Row</option><option value="grid">Grid</option><option value="custom">Click each spot</option></select></label>
+          <label id="simSpW">Spacing (m) <input id="simSpacing" type="number" min="2" step="any" value="6"></label>
+          <label id="simHdW" data-tip="Row direction|Direction the row runs, in degrees from north (90 = east).">Row direction (°) <input id="simHeading" type="number" step="any" value="90"></label>
         </div>
-        <button id="simHere" class="sm">Use map centre</button>
+        <div class="row" style="margin-top:6px">
+          <button id="simPick" class="sm" data-tip="Place on map|Click the map where the first drone stands; the others follow the layout. With Click each spot, click once per drone. Drag the numbered markers to adjust.">Place on map</button>
+          <button id="simHere" class="sm ghost">Use map centre</button>
+          <button id="simClearSpots" class="sm ghost" hidden>Clear spots</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <input id="simLat" type="number" step="any" value="-35.3632" aria-label="Latitude of the first spot" style="flex:1">
+          <input id="simLon" type="number" step="any" value="149.1652" aria-label="Longitude of the first spot" style="flex:1">
+        </div>
       </div>
 
       <div id="sitlBox" class="box" hidden>
@@ -235,33 +255,56 @@
 </footer>
 <div id="tip" role="tooltip" hidden><b></b><span></span></div>
 
-<dialog id="connDlg" class="wide">
-  <h3>Connections</h3>
+<dialog id="connDlg" class="page">
+  <div class="row"><h3 style="margin:0">Connections</h3><span class="spacer"></span><button id="connClose">Close</button></div>
   <p class="muted">Each drone is recognised by its system ID (<b>SYSID_THISMAV</b>), not by which radio or port it comes in on. A drone heard on two links uses both.</p>
-  <table class="conntable"><thead><tr><th>Link</th><th>Status</th><th>Drones</th><th></th></tr></thead><tbody id="connRows"></tbody></table>
-  <h3 style="margin-top:14px">Add a connection</h3>
-  <div class="seg" id="connSeg">
-    <button data-k="serial" class="on">SiK radio (USB)</button><button data-k="udp">WiFi / UDP</button><button data-k="tcp">TCP</button>
-  </div>
-  <div id="connSerial" class="pgrid" style="margin-top:8px">
-    <label>Port <select id="connPort"></select></label>
-    <label>Baud <select id="connBaud"></select></label>
-  </div>
-  <div id="connUdp" class="pgrid" style="margin-top:8px" hidden>
-    <label>Listen on port <input id="connUdpPort" type="number" value="14550"></label>
-    <label>Also send to (optional) <input id="connUdpTarget" placeholder="192.168.4.1:14555"></label>
-  </div>
-  <div id="connTcp" class="pgrid" style="margin-top:8px" hidden>
-    <label>Address <input id="connHost" placeholder="192.168.2.1"></label>
-    <label>Port <input id="connTcpPort" type="number" value="5760"></label>
-  </div>
-  <p class="hint" id="connHint"></p>
-  <div class="row end">
-    <button id="connRefresh" class="sm">Refresh ports</button>
+  <div class="conntop">
+    <button id="connAll" class="primary" data-tip="Connect all|Listens on every USB serial port for a few seconds, then connects each one where a drone answers, lowest system ID first. Wi-Fi bridges join on their own.">Connect all</button>
+    <button id="connScan" data-tip="Scan|Listens on every port that is not connected yet and shows what is behind it, without connecting.">Scan ports</button>
+    <span id="connState" class="hint"></span>
     <span class="spacer"></span>
-    <button id="connAdd" class="primary">Connect</button>
-    <button id="connClose">Close</button>
+    <label class="chk" data-tip="Plug and play|When a USB radio or flight controller is plugged in, swarmctl listens on it and connects it if a drone answers. Only radio- and autopilot-looking ports are touched."><input type="checkbox" id="setAutoRadios"> Connect radios when plugged in</label>
+    <label class="chk" data-tip="Find Wi-Fi bridges|Every 3 s swarmctl broadcasts one small heartbeat on UDP 14550. A DroneBridge in Wi-Fi client mode that hears it adds this computer as a receiver and starts sending its drone's telemetry here."><input type="checkbox" id="setWifiDisc"> Find Wi-Fi bridges automatically</label>
   </div>
+
+  <h4 class="csec">USB radios and flight controllers</h4>
+  <table class="conntable"><thead><tr><th style="width:28px"></th><th>Port</th><th>Device</th><th>Drone</th><th>Status</th><th></th></tr></thead>
+    <tbody id="portRows"></tbody></table>
+  <div class="row" style="margin-top:6px"><button id="connSel" class="sm">Connect checked</button>
+    <span class="hint">Each SiK ground radio shows up as its own port (COM on Windows). You never need to know which port is which drone.</span></div>
+
+  <h4 class="csec">Wi-Fi bridges (DroneBridge ESP32)</h4>
+  <p class="hint" id="wifiInfo"></p>
+  <table class="conntable"><thead><tr><th>Bridge</th><th>Drone</th><th>Signal</th><th>Last heard</th></tr></thead>
+    <tbody id="bridgeRows"></tbody></table>
+  <div class="row" style="margin-top:6px">
+    <input id="bridgeIp" placeholder="Bridge IP, e.g. 192.168.1.40" style="width:220px">
+    <button id="bridgeAdd" class="sm" data-tip="Add by IP|For a bridge the broadcast cannot reach (another subnet, or a router that blocks broadcasts). swarmctl sends it a heartbeat directly on every start.">Add by IP</button>
+    <button id="wifiNow" class="sm ghost">Announce now</button>
+  </div>
+
+  <h4 class="csec">Open connections</h4>
+  <table class="conntable"><thead><tr><th>Link</th><th>Health</th><th>Drones</th><th></th></tr></thead><tbody id="connRows"></tbody></table>
+
+  <details class="csec"><summary>Add a connection by hand</summary>
+    <div class="seg" id="connSeg" style="margin-top:8px">
+      <button data-k="serial" class="on">SiK radio (USB)</button><button data-k="udp">Wi-Fi / UDP</button><button data-k="tcp">TCP</button>
+    </div>
+    <div id="connSerial" class="pgrid" style="margin-top:8px">
+      <label>Port <select id="connPort"></select></label>
+      <label>Baud <select id="connBaud"></select></label>
+    </div>
+    <div id="connUdp" class="pgrid" style="margin-top:8px" hidden>
+      <label>Listen on port <input id="connUdpPort" type="number" value="14550"></label>
+      <label>Also send to (optional) <input id="connUdpTarget" placeholder="192.168.4.1:14555"></label>
+    </div>
+    <div id="connTcp" class="pgrid" style="margin-top:8px" hidden>
+      <label>Address <input id="connHost" placeholder="192.168.2.1"></label>
+      <label>Port <input id="connTcpPort" type="number" value="5760"></label>
+    </div>
+    <p class="hint" id="connHint"></p>
+    <div class="row"><button id="connAdd" class="primary sm">Connect</button><button id="connRefresh" class="sm ghost">Refresh ports</button></div>
+  </details>
 </dialog>
 
 <dialog id="resumeDlg">
