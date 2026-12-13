@@ -11,6 +11,8 @@ Simulations can be started from the Simulate tab, or from the command line:
 from __future__ import annotations
 
 import argparse
+
+from swarmctl import __version__
 import asyncio
 import logging
 import os
@@ -48,6 +50,7 @@ def parse_args(argv=None):
     ap.add_argument("--host", default="127.0.0.1", help="Web UI address (0.0.0.0 to open it to your network)")
     ap.add_argument("--plugins", action="append", default=[], help="Extra folder of mission plugins")
     ap.add_argument("--data", default=str(DEFAULT_DATA), help="Folder for settings, fleet registry, plans and plugins")
+    ap.add_argument("--version", action="version", version=f"swarmctl {__version__}")
     ap.add_argument("--no-window", action="store_true", help="Don't open a window (headless / server use)")
     ap.add_argument("--browser", action="store_true", help="Open in a normal browser tab instead of an app window")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -128,7 +131,7 @@ async def amain(a):
     if a.sim:
         await sim.start("fast", a.sim, a.sim_groups, a.sim_speedup, a.sim_lat, a.sim_lon, a.sim_dual)
     url = f"http://{'127.0.0.1' if a.host == '0.0.0.0' else a.host}:{a.http_port}/"
-    print(f"swarmctl running at {url}  (data folder: {data})", flush=True)
+    print(f"swarmctl {__version__} running at {url}  (data folder: {data})", flush=True)
     if not a.no_window:
         open_window(url, data, a.browser)
     await stop.wait()

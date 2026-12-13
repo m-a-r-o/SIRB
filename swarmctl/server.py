@@ -15,6 +15,7 @@ from aiohttp import WSMsgType, web
 
 import math
 
+from . import __version__
 from .behaviors import BEHAVIORS
 from .geo import LocalFrame
 from .missions import REGISTRY
@@ -97,7 +98,7 @@ class Server:
         ws = web.WebSocketResponse(heartbeat=10)
         await ws.prepare(request)
         self.clients.add(ws)
-        await ws.send_str(json.dumps({"type": "hello", "missions": [m.describe() for m in REGISTRY.values()],
+        await ws.send_str(json.dumps({"type": "hello", "version": __version__, "missions": [m.describe() for m in REGISTRY.values()],
                                       "behaviors": [b.describe() for b in BEHAVIORS.values()],
                                       "modes": sorted(MODE_IDS), "launch_defaults": LAUNCH_DEFAULTS}))
         try:

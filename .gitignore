@@ -5,3 +5,4 @@ sitl_runs/
 .pytest_cache/
 build/
 dist/
+packaging/build_version_info.txt

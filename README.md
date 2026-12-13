@@ -85,13 +85,35 @@ Hover over a control for a short explanation. Untick **Tips** at the bottom righ
 
 The **Light/Dark** button in the top bar switches themes (the first start follows your system setting). The light theme uses three interface colours (grey ink, white panels, one blue accent) plus red for danger only, in the style of ArcGIS and Pix4D. Drones and their cells keep their own colours in both themes.
 
-## Building the executable
+## Installing (Windows, macOS, Linux)
+
+Download the zip for your system from the repository's **Releases** page, unzip it, and run `swarmctl.exe` (Windows) or `swarmctl` inside the `swarmctl` folder. Keep the `_internal` folder next to it. The version is shown next to the name in the top bar and by `swarmctl --version`.
+
+**Microsoft Defender or SmartScreen.** The program isn't code-signed yet, so Windows may warn about it or quarantine it. That is a false alarm common to packaged Python programs. SmartScreen: **More info → Run anyway**. Defender: **Windows Security → Virus & threat protection → Protection history**, pick the entry, **Allow on device**. To avoid it for good, unzip into a folder you've added under **Manage settings → Exclusions**.
+
+## Releasing a version
+
+Work on `main` as usual: every push runs the tests and builds all three systems, and a work-in-progress build can be downloaded from that run's Artifacts (kept 14 days). When a version is ready:
+
+1. Set `version` in `pyproject.toml`, for example `0.2.0`, and commit.
+2. Tag and push the tag:
+   ```bash
+   git tag v0.2.0
+   ```
+   ```bash
+   git push origin v0.2.0
+   ```
+3. GitHub builds and tests Windows, macOS and Linux, then publishes **Release v0.2.0** with one zip per system and notes listing the changes since the last release. The build refuses a tag that doesn't match `pyproject.toml`.
+
+## Building the executable yourself
 
 ```bash
 pip install pyinstaller
+```
+```bash
 pyinstaller packaging/swarmctl.spec
 ```
-The result is `dist/swarmctl` (`dist/swarmctl.exe` on Windows), a single file of about 40 MB. PyInstaller only builds for the system it runs on. The GitHub Actions workflow in `.github/workflows/build.yml` builds Windows, macOS and Linux versions (after running the tests and launching each executable once) on every push to `main`, on `v*` tags, or when you start it by hand. Download them from the run's Artifacts.
+The result is the folder `dist/swarmctl/` (about 110 MB, with `swarmctl.exe` on Windows). It is a folder rather than a single self-unpacking file because it starts faster and antivirus programs flag it far less often. PyInstaller only builds for the system it runs on.
 
 ## Connecting real drones
 

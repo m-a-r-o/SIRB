@@ -6,6 +6,13 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Every push to main: test, build and smoke-test on all three systems (download from the run's
+# Artifacts if you want to try a work-in-progress build).
+# Pushing a tag like v0.2.0: the same, then a GitHub Release is published with one zip per system.
+
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
@@ -27,11 +34,16 @@ jobs:
           pip install -e ".[dev]" pyinstaller
       - name: Test
         run: python -m pytest -q tests/test_planner.py tests/test_e2e.py tests/test_behaviors.py tests/test_launch.py tests/test_sim_restart.py tests/test_sitl_discovery.py tests/test_links.py tests/test_discovery.py
+      - name: Check the tag matches the version in pyproject.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} but pyproject.toml says $v"; exit 1; }
       - name: Build executable
         run: pyinstaller --noconfirm packaging/swarmctl.spec
       - name: Smoke-test the executable (5 simulated drones, UI served)
         run: |
-          exe=dist/swarmctl; [ -f dist/swarmctl.exe ] && exe=dist/swarmctl.exe
+          exe=dist/swarmctl/swarmctl; [ -f dist/swarmctl/swarmctl.exe ] && exe=dist/swarmctl/swarmctl.exe
           "$exe" --no-window --sim 5 --data "$RUNNER_TEMP/swarmctl-data" --http-port 8099 > smoke.log 2>&1 &
           pid=$!
           for i in $(seq 1 60); do
@@ -43,7 +55,31 @@ jobs:
           cat smoke.log
           [ "$ok" = 1 ] || { echo "executable did not serve the UI"; exit 1; }
           grep -q "New drone found" smoke.log || { echo "no simulated drones seen"; exit 1; }
+          grep -q "swarmctl [0-9]" smoke.log || { echo "version not reported"; exit 1; }
+      - name: Zip
+        run: |
+          name=swarmctl-${{ runner.os }}
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z a -tzip "../$name.zip" swarmctl > /dev/null; else zip -qry "../$name.zip" swarmctl; fi
       - uses: actions/upload-artifact@v4
         with:
           name: swarmctl-${{ runner.os }}
-          path: dist/*
+          path: swarmctl-${{ runner.os }}.zip
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l out
+          gh release create "$GITHUB_REF_NAME" out/*.zip --repo "$GITHUB_REPOSITORY" \
+            --title "SIRB swarmctl $GITHUB_REF_NAME" --generate-notes

@@ -340,3 +340,5 @@ details.psec[data-sec="running"] > summary { color: var(--accent); }
 .seg.fseg button { flex: none; white-space: nowrap; }
 #fleet .ph h2 { white-space: nowrap; }
 #fleet .ph .row { flex-wrap: nowrap; }
+
+.brand .ver { font-weight: 400; font-size: 12px; opacity: .6; margin-left: 4px; }

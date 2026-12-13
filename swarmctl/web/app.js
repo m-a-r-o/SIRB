@@ -22,7 +22,7 @@ function connect() {
     if (m.type === 'snapshot') onSnapshot(m);
     else if (m.type === 'layers') { S.layers = m.layers; renderLayers(); drawLayers(); renderDronePick(true); renderFleet(true); }
     else if (m.type === 'trails') drawTrails(m.trails);
-    else if (m.type === 'hello') { S.launchDefaults = m.launch_defaults || {}; S.missions = m.missions; S.behaviorTypes = m.behaviors || []; S.modes = m.modes || [];
+    else if (m.type === 'hello') { if (m.version) $('ver').textContent = 'v' + m.version; S.launchDefaults = m.launch_defaults || {}; S.missions = m.missions; S.behaviorTypes = m.behaviors || []; S.modes = m.modes || [];
       renderMissionTypes(); renderBehaviorTypes(); renderModes(); }
     else if (m.type === 'reply' && pending[m.id]) { pending[m.id](m); delete pending[m.id]; }
   };
