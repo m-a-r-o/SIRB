@@ -33,7 +33,9 @@ class Safety:
         if v.paused or v.task or v.behavior:
             if not v.excluded:
                 v.excluded = f"{MODES.get(new, new)} by pilot or failsafe"
-                self.core.event("warn", f"Excluded from task: mode changed to {MODES.get(new, new)} outside swarmctl", v.sysid)
+                hint = (" (failsafe or fence). It is yours now: select it and pick a mode, or drag it on the map"
+                        if new in (RTL, LAND) else " (pilot or failsafe). It is yours now")
+                self.core.event("warn", f"Left its task: mode changed to {MODES.get(new, new)} outside swarmctl{hint}", v.sysid)
             v.paused = False
 
     # --------------------------------------------------------------- pause

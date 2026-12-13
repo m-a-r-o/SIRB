@@ -141,8 +141,12 @@ class Server:
                 raise ValueError("Kill needs confirmation")
             return await s.kill(int(r["sysid"]))
         if op == "mode":
-            ok = await c.set_mode(int(r["sysid"]), MODE_IDS[r["mode"]])
-            return {"ok": ok}
+            sysid = int(r["sysid"])
+            if not await c.set_mode(sysid, MODE_IDS[r["mode"]]):
+                v = c.vehicles.get(sysid)
+                last = v.texts[-1][2] if v and v.texts else ""
+                raise ValueError(f"the drone refused {r['mode']}" + (f" ({last})" if last else ""))
+            return {}
         if op == "set_group":
             c.set_group([int(x) for x in r["ids"]], r.get("group", ""))
             return {}

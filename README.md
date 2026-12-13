@@ -57,6 +57,8 @@ Survey speed defaults to 5 m/s; 2–5 m/s holds the lanes best. Tested with real
 
 Select a drone in the fleet list or on the map. If it is flying and holding (LOITER, GUIDED, BRAKE or POSHOLD), it glows and can be **dragged on the map**. Drop it and a box asks you to confirm, with the distance and an altitude you can change. On **Move**, the drone flies there in GUIDED, then goes back to the mode it was in (LOITER stays LOITER). Cancel puts the marker back. **Move…** in the drone panel does the same thing by clicking the map, which works on touch screens.
 
+**If a drone hits its fence** (as on real ArduCopter, checked in SITL 4.6.3): it switches to RTL once and leaves its plan. You can take it over at once. Pick a mode in its panel, or drag it, including straight out of RTL. ArduPilot then starts a "manual recovery" and obeys you, even while the drone is still outside. The fence only acts again on a new breach. A drag target outside the fence is refused, because ArduPilot ignores targets there, so drop it inside the dashed fence line (tick **Fences** on the map).
+
 A drone flying a mission has to be paused first. Followers in a formation can't be dragged (move the leader). Moves are limited to 2 km, and switching modes on the RC cancels the move.
 
 *One drone* mode plans a single drone with its own area, mission type and settings. Plans are layers: they stay on the map side by side, so different drones can do different jobs. Areas more than 10 km from a drone's home are refused.

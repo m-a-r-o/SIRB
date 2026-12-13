@@ -113,7 +113,7 @@ function drawTrails(trails) {
 }
 
 /* drag-to-move (DJI-style "tap to fly", with a confirm step) */
-const HOLDABLE = ['LOITER', 'GUIDED', 'BRAKE', 'POSHOLD'];
+const HOLDABLE = ['LOITER', 'GUIDED', 'BRAKE', 'POSHOLD', 'RTL'];
 function canMove(v) {
   if (!v) return 'no drone';
   if (!v.connected) return 'no link';
@@ -146,7 +146,7 @@ function askMove(id, ll, marker) {
   if (why) { done(); return addEvent({ level: 'warn', text: `Can't move ${v ? v.name : 'drone'}: ${why}`, t: Date.now() / 1000 }); }
   dragLine(id, ll);
   const d = distM([v.lat, v.lon], [ll.lat, ll.lng]);
-  const back = v.mode === 'GUIDED' ? 'stays in GUIDED' : `back to ${v.mode} on arrival`;
+  const back = v.mode === 'GUIDED' ? 'stays in GUIDED' : `holds in ${v.mode === 'RTL' ? 'LOITER' : v.mode} on arrival`;
   const html = `<div class="mvpop"><b>Move ${esc(v.name)} here?</b>
      <div class="muted">${d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(2) + ' km'} away · ${back}</div>
      <label class="inl">Altitude <input id="mvAlt" type="number" min="2" max="120" step="1" value="${Math.max(2, Math.round(v.alt))}" style="width:70px"> m</label>

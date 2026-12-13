@@ -73,6 +73,7 @@ class TaskEngine:
         self.safety = safety
         self.transit_base, self.transit_step, self.transit_levels = transit_base, transit_step, transit_levels
         self.layers: dict[str, P.Layer] = {}
+        self.uploaded_fences: dict[int, dict] = {}     # sysid -> fence last uploaded to it
         self.version = 0
         for d in core._load_json("plans.json", []):
             try:
@@ -174,6 +175,10 @@ class TaskEngine:
                 if abs(alt_a - alt_b) < 10:
                     new.warnings.append(f"Area overlaps '{L.name}' at a similar altitude")
 
+    def fence_of(self, sysid: int) -> dict | None:
+        """The fence swarmctl last uploaded to this drone ({"inclusion": [...], "exclusions": [...]}), if any."""
+        return self.uploaded_fences.get(sysid)
+
     def delete(self, layer_id: str):
         L = self.layers.get(layer_id)
         if L and L.status == "running":
@@ -211,6 +216,7 @@ class TaskEngine:
                         return s, "read-back did not match"
                     if fences and L.fences.get(s):
                         await self.core.upload_mission(s, fence_tuples(L.fences[s]), 1)
+                        self.uploaded_fences[s] = L.fences[s]
                         for k, val in FENCE_PARAMS.items():
                             if not await self.core.param_set(s, k, val):
                                 return s, f"could not set {k}"

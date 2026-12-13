@@ -82,6 +82,8 @@ class FakeCopter:
         self.seq = 0
         self.mission_running = False
         self.rtl_phase = None
+        self.fence_was_breached = False         # ArduPilot acts only on a NEW breach
+        self.recovery_until = 0.0               # manual-recovery window after a mode change
         self.params = {"RTL_ALT": 1500.0, "FENCE_ENABLE": 0.0, "BATT_LOW_PCT": 20.0, "WPNAV_SPEED": 1000.0, "LOIT_SPEED": 1250.0,
                        "SYSID_THISMAV": float(sysid)}
         self.intervals = {0: 1.0, 33: 0.25, 1: 1.0, 24: 1.0, 74: 1.0, 42: 1.0}
@@ -171,6 +173,8 @@ class FakeCopter:
             self.set_mode(m.custom_mode)
         elif t == "SET_POSITION_TARGET_GLOBAL_INT":
             if self.mode == GUIDED and self.armed:
+                if self.params.get("FENCE_ENABLE") and self.fence_breached(m.lat_int / 1e7, m.lon_int / 1e7):
+                    return                       # ArduCopter refuses guided destinations outside the fence
                 x, y = self.xy(m.lat_int / 1e7, m.lon_int / 1e7)
                 self.target = (x, y, m.alt)
                 self.ff = None if m.type_mask & 0b111000 else (m.vx, m.vy, -m.vz)
@@ -273,6 +277,11 @@ class FakeCopter:
             return False
         prev = self.mode
         self.mode = mode
+        if self.fence_was_breached and mode != prev:
+            # as ArduCopter: a mode change during a breach starts a manual recovery; the fence
+            # only acts again on a new breach (after coming back inside), never repeatedly
+            self.recovery_until = time.monotonic() + 10.0
+            self.text("Manual recovery started", 6)
         if mode in (LOITER, BRAKE, ALT_HOLD, STABILIZE):
             self.target = (self.x, self.y, self.z) if self.airborne else None
         elif mode == GUIDED:
@@ -341,9 +350,15 @@ class FakeCopter:
         if self.airborne and self.battery < self.params["BATT_LOW_PCT"] and self.mode not in (RTL, LAND):
             self.text("Battery failsafe", 2)
             self.set_mode(RTL)
-        if self.airborne and self.params.get("FENCE_ENABLE") and self.mode not in (RTL, LAND) and self.fence_breached():
-            self.text("Fence breach", 2)
-            self.set_mode(RTL)
+        if self.params.get("FENCE_ENABLE") and self.airborne:
+            out = self.fence_breached()
+            if out and not self.fence_was_breached and time.monotonic() > self.recovery_until:
+                self.fence_was_breached = True
+                self.text("Polygon fence breached", 2)
+                if self.mode not in (RTL, LAND):
+                    self.set_mode(RTL)
+            elif not out and self.fence_was_breached:
+                self.fence_was_breached = False      # back inside: the next exit is a new breach
 
         if self.mode == AUTO and self.mission_running:
             self.auto_step(dt)
@@ -409,11 +424,16 @@ class FakeCopter:
         else:
             self.land_step(dt)
 
-    def fence_breached(self):
-        items = self.mission[1]
-        if not items:
+    def fence_breached(self, lat=None, lon=None):
+        """Is the drone (or the point lat/lon) outside its inclusion fence or inside an exclusion?"""
+        if not self.mission[1]:
             return False
-        p = Point(*self.ll()[::-1])
+        if lat is None:
+            lat, lon = self.ll()
+        return self._outside(Point(lon, lat))
+
+    def _outside(self, p):
+        items = self.mission[1]
         incl = [(i.y / 1e7, i.x / 1e7) for i in items if i.command == 5001]
         if len(incl) >= 3 and not Polygon(incl).contains(p):
             return True

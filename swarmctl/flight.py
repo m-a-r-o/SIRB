@@ -23,11 +23,12 @@ class Flight:
     def __init__(self, core, behaviors):
         self.core, self.behaviors = core, behaviors
         self.moves: dict[int, dict] = {}     # sysid -> relocation in progress (for the map)
+        self.fence_of = None                 # sysid -> fence uploaded to it (TaskEngine.fence_of)
 
     def _busy(self, v) -> str:
         if v.paused:
             return "paused"
-        if v.task and v.task_state in ("taking_off", "executing", "returning", "uploaded"):
+        if v.task and not v.excluded and v.task_state in ("taking_off", "executing", "returning", "uploaded"):
             return "assigned to a plan"
         r = self.behaviors.run_of(v.sysid)
         if r and v.sysid != r.leader_id:
@@ -154,8 +155,8 @@ class Flight:
             raise ValueError("Drone has no position")
         if v.mode == AUTO:
             raise ValueError("Drone is flying its mission: Pause it first, then drag it")
-        if v.mode_name not in ("LOITER", "GUIDED", "BRAKE", "POSHOLD"):
-            raise ValueError(f"Drone is in {v.mode_name}: it can be moved from LOITER, GUIDED, BRAKE or POSHOLD")
+        if v.mode_name not in ("LOITER", "GUIDED", "BRAKE", "POSHOLD", "RTL"):
+            raise ValueError(f"Drone is in {v.mode_name}: it can be moved from LOITER, GUIDED, BRAKE, POSHOLD or RTL")
         r = self.behaviors.run_of(sysid)
         if r and sysid != r.leader_id:
             raise ValueError(f"Drone is following in {r.behavior.name}: move the leader instead")
@@ -165,7 +166,12 @@ class Flight:
         alt = float(alt) if alt not in (None, "") else max(v.alt, 2.0)
         if not 2 <= alt <= 120:
             raise ValueError("Altitude must be 2–120 m")
-        back = v.mode if v.mode != GUIDED else None      # mode to return to on arrival
+        fence = self.fence_of(sysid) if self.fence_of else None
+        if fence and _outside_fence(fence, lat, lon):
+            raise ValueError("That point is outside this drone's fence, and ArduPilot refuses targets there. "
+                             "Drop it inside the fence (turn on Fences on the map to see it).")
+        # mode to return to on arrival: the mode it was holding in (after an RTL it holds in LOITER)
+        back = None if v.mode == GUIDED else (LOITER if v.mode == RTL else v.mode)
         if back is not None and not await c.set_mode(sysid, GUIDED):
             raise ValueError("Drone would not enter GUIDED")
         c.goto(sysid, lat, lon, alt)
@@ -198,6 +204,15 @@ class Flight:
 
     def moves_status(self) -> dict:
         return {str(s): {k: m[k] for k in ("lat", "lon", "alt", "back")} for s, m in self.moves.items()}
+
+
+def _outside_fence(fence: dict, lat: float, lon: float) -> bool:
+    from shapely.geometry import Point, Polygon
+    p = Point(lon, lat)
+    inc = fence.get("inclusion") or []
+    if len(inc) >= 3 and not Polygon([(q[1], q[0]) for q in inc]).contains(p):
+        return True
+    return any(len(ex) >= 3 and Polygon([(q[1], q[0]) for q in ex]).contains(p) for ex in fence.get("exclusions", []))
 
 
 __all__ = ["Flight", "MODES"]

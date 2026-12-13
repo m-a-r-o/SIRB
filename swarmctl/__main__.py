@@ -110,6 +110,7 @@ async def amain(a):
     tasks = TaskEngine(core, safety)
     behaviors = BehaviorEngine(core, safety)
     flight = Flight(core, behaviors)
+    flight.fence_of = tasks.fence_of
     sim = SimManager(core)
     await core.start()
     await tasks.start()

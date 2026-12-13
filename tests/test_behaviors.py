@@ -153,3 +153,42 @@ async def test_drag_relocate_one_drone():
             await flight.relocate(1, *offset_ll(*HOME, 3000, 0), 10)
     finally:
         await teardown(core, task)
+
+
+@pytest.mark.asyncio
+async def test_fence_breach_then_operator_takes_over():
+    """As on real ArduCopter (checked in SITL 4.6.3): a breach triggers RTL once, a mode change from
+    the ground starts a manual recovery and is obeyed, guided targets outside the fence are refused,
+    and the operator can drag the drone back inside."""
+    from pymavlink.dialects.v20 import ardupilotmega as mavlink
+    core, safety, beh, flight, copters, task = await setup(1)
+    try:
+        c, v = copters[0], core.vehicles[1]
+        await fly_up(core, flight)
+        home = v.home
+        ring = [offset_ll(*home, n, e) for n, e in [(40, -40), (40, 40), (-40, 40), (-40, -40)]]
+        c.mission[1] = [mavlink.MAVLink_mission_item_int_message(1, 1, i, 0, 5001, 0, 0, 4, 0, 0, 0, int(p[0] * 1e7),
+                                                                 int(p[1] * 1e7), 0, 1) for i, p in enumerate(ring)]
+        flight.fence_of = lambda s: {"inclusion": ring, "exclusions": []}
+        core.goto(1, *offset_ll(*home, 70, 0), 10)                 # fence still off: fly out
+        assert await wait_for(lambda: distance_m(*home, v.lat, v.lon) > 68, 30)
+        c.params["FENCE_ENABLE"] = 1                               # now it is outside: a breach
+        assert await wait_for(lambda: v.mode_name == "RTL", 3)
+        assert any("fence breached" in t[2] for t in v.texts)
+        await asyncio.sleep(1.5)
+        assert await core.set_mode(1, LOITER)                      # the operator takes over
+        await asyncio.sleep(12)                                    # past the 10 s recovery window, still outside
+        assert v.mode_name == "LOITER" and distance_m(*home, v.lat, v.lon) > 40
+        with pytest.raises(ValueError, match="outside this drone's fence"):
+            await flight.relocate(1, *offset_ll(*home, 80, 0), 10)
+        tgt = offset_ll(*home, 20, 10)
+        r = await flight.relocate(1, *tgt, 12)                     # drag it back inside
+        assert r["back_to"] == "LOITER"
+        assert await wait_for(lambda: v.mode_name == "LOITER" and not flight.moves, 40)
+        assert distance_m(v.lat, v.lon, *tgt) < 1.6 and not c.fence_was_breached
+        # a drone dropped from its plan is not "busy": Swarm-tab commands reach it
+        v.task, v.task_state, v.excluded = "plan", "executing", "RTL by pilot or failsafe"
+        assert flight._busy(v) == ""
+        v.task = None
+    finally:
+        await teardown(core, task)
