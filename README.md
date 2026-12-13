@@ -1,0 +1,232 @@
+# swarmctl
+
+Ground control for swarms of ArduPilot quadcopters. It's a standalone replacement for Mission Planner's swarm screen, built so you can add your own mission types.
+
+It's a Python core engine with a browser UI. It connects to many drones over SiK radios, Wi-Fi bridges (such as the ESP32 DroneBridge) or the simulator, and shows them on one map. You plan work by area: swarmctl splits an area between the drones, or you plan a single drone by hand. It then uploads and verifies each drone's mission and geofence, launches them in sequence, and supervises them with Pause/Resume, RTL, Land and Kill.
+
+> **Status: prototype.** Tested against fake drones and real ArduCopter 4.6.3 firmware in SITL. Not yet flown on hardware. Fly it in SITL first, keep an RC transmitter in hand for every drone, and follow your local rules for multi-drone operations.
+
+## Running it
+
+**Executable:** run `swarmctl` (`swarmctl.exe` on Windows). It opens in its own window (Edge or Chrome app mode, or your default browser) at http://127.0.0.1:8080. Settings, plans and simulator files are kept in the `swarmctl` folder in your home directory (change it with `--data`).
+
+**From source:**
+```bash
+pip install -e .
+swarmctl
+```
+
+## Simulating from inside the program
+
+Open the **Simulate** tab. Nothing needs to be started by hand.
+
+| Setting | What it does |
+|---|---|
+| Engine: **Fast** | Built-in simulated drones. Starts instantly and handles 100+ drones. Flight is simplified (no wind or GPS noise). |
+| Engine: **ArduPilot SITL** | Starts one real ArduCopter autopilot per drone (up to 30). Slower to start (about 15–60 s), but it's the real firmware. |
+| Drones | How many to start. |
+| Swarms | Splits them into that many groups ("Swarm 1", "Swarm 2", …). Each group can be paused, planned and commanded on its own using *Applies to*. |
+| Sim speed | How fast simulated time runs (0.5–10×). You can change it while running. |
+| Two links | Puts each drone on two links, like SiK + Wi-Fi. |
+| Start location | Where the drones spawn. **Use map centre** takes it from the map. |
+
+**Mission flying speed** is not a simulator setting. It belongs to each plan (**New plan → Speed**, m/s) and is sent to the drones as part of their mission, both in simulation and for real.
+
+**Where SITL comes from:** swarmctl looks for an ArduCopter SITL binary in the path you give in the Simulate tab, in `~/swarmctl/sitl_bin`, in `~/ardupilot/build/sitl/bin/arducopter`, and in the SITL folder that Mission Planner downloads on Windows (`Documents/Mission Planner/sitl`). On Linux the tab also offers a one-click download from firmware.ardupilot.org. To build it yourself on Linux, macOS or WSL2:
+```bash
+git clone --recursive https://github.com/ArduPilot/ardupilot
+cd ardupilot && Tools/environment_install/install-prereqs-ubuntu.sh -y && . ~/.profile
+./waf configure --board sitl && ./waf copter
+```
+
+Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim-groups 2 --sim-speedup 3`. If another program holds UDP 14550, the simulator switches to a free port by itself.
+
+## Planning and flying
+
+1. **New plan** → *Split an area*. Tick drones, click **Draw area**, click points on the map, click **Finish**. Optionally add no-fly zones, then click **Generate preview**.
+2. **Plans** → review each drone's cell, lanes and estimated time → **Upload**. Every mission is read back and compared before the plan is marked uploaded.
+3. **Launch**. Drones take off 4 s apart, each climbing to its own transit altitude.
+4. **Pause** (or the spacebar) puts every drone in scope into LOITER. **Resume…** shows which drones are ready and returns them to their previous mode.
+
+*One drone* mode plans a single drone with its own area, mission type and settings. Plans are layers: they stay on the map side by side, so different drones can do different jobs. Areas more than 10 km from a drone's home are refused.
+
+## Light and dark theme
+
+The **Light/Dark** button in the top bar switches themes (the first start follows your system setting). The light theme uses three interface colours (grey ink, white panels, one blue accent) plus red for danger only, in the style of ArcGIS and Pix4D. Drones and their cells keep their own colours in both themes.
+
+## Building the executable
+
+```bash
+pip install pyinstaller
+pyinstaller packaging/swarmctl.spec
+```
+The result is `dist/swarmctl` (`dist/swarmctl.exe` on Windows), a single file of about 40 MB. PyInstaller only builds for the system it runs on. The GitHub Actions workflow in `.github/workflows/build.yml` builds Windows, macOS and Linux versions (after running the tests and launching each executable once) on every push to `main`, on `v*` tags, or when you start it by hand. Download them from the run's Artifacts.
+
+## Connecting real drones
+
+Click **Connections…** in the top bar. Connections you add are saved and reopened every time swarmctl starts.
+
+* **SiK radio (USB):** pick the COM port of each ground radio (57600 baud unless you changed `SERIALx_BAUD`). Add one per radio. You don't need to know which radio is which drone: drones are identified by their system ID.
+* **WiFi / UDP:** listens on a port (14550 is set up by default). ESP32 DroneBridges in **client mode** on the same router as the laptop send here, and every drone can share the one port. *Also send to* is for a bridge that only talks to a fixed address.
+* **TCP:** connects to a bridge's TCP server (DroneBridge: port 5760). One per bridge.
+* A drone heard on more than one link shows a chip for each. Commands go out on the healthiest link; emergency commands (Pause, RTL, Land, Kill) go out on all of them.
+* Only one program can listen on UDP 14550. **Close Mission Planner or QGroundControl first**, or swarmctl shows "port 14550 is used by another program". On Windows, allow swarmctl through the firewall when asked, or Wi-Fi drones won't get through.
+
+Command line, for a session only: `swarmctl --serial COM5 --serial COM6:57600 --tcp 192.168.2.1:5760 --udp 14551`.
+
+### Drone setup checklist
+
+| Where | Setting |
+|---|---|
+| Each flight controller | `SYSID_THISMAV` unique: 1, 2, 3… |
+| SiK port on the FC | `SERIALx_PROTOCOL = 2`, `SERIALx_BAUD = 57` |
+| ESP32 port on the FC | `SERIALy_PROTOCOL = 2`, baud matching the bridge |
+| Each SiK pair | a unique `NETID` for each pair, matching on both ends; `AIR_SPEED = 64`; `MAVLINK = 1` |
+| Each DroneBridge | client mode, same router as the laptop, UDP to the laptop on 14550 |
+
+On connect, swarmctl asks each drone for exactly the telemetry it needs (position 4 Hz, status, GPS, speed, mission progress) and turns off chatty streams. This keeps each drone at about 1 KB/s, well inside a SiK radio's budget.
+
+**Parameters swarmctl changes when you upload a plan:** `FENCE_TYPE = 4` (polygon), `FENCE_ACTION = 1` (RTL or land on breach), `FENCE_ENABLE = 1`, and `RTL_ALT` set to the drone's own transit altitude, so drones return at separate heights.
+
+## Flying a swarm by hand (Swarm tab)
+
+These are Mission Planner's swarm buttons, done more safely. They work on whatever **Applies to** is set to.
+
+* **Take off:** GUIDED → arm → climb to the height you set, one drone a second. Each step is checked. Arming is retried for up to 20 s, because ArduPilot can report "pre-arm OK" a moment before its position estimate is ready. Drones that are paused, flying a plan, following in a formation or without GPS are skipped, and the reason is shown.
+* **Set mode / Disarm:** Disarm only touches drones on the ground (use Land or Kill for flying ones).
+* **Fly here…:** click the map. The group flies there in GUIDED and keeps its spacing. Fly here on a formation's leader is how you fly the formation from the laptop.
+
+### Formations (leader-follower)
+
+1. Take off (or fly the drones up yourself).
+2. Pick the **Behavior**, the **Leader** and the **Followers**.
+3. Set the slots: choose a **Shape** (V, line abreast, column, echelon, grid, circle) and spacing, drag the dots in the editor, type right/forward/up in metres, or **Use current positions** (Mission Planner's "Update Pos").
+4. **Start formation**. Fly the leader with its RC transmitter (LOITER), with a mission (AUTO), or with **Fly here**.
+5. **Stop** puts the followers in LOITER where they are. **Pause** and **Resume** work on formations like everything else.
+
+| | Formation (ground-driven) | Follow (onboard FOLLOW mode) |
+|---|---|---|
+| Who steers the followers | swarmctl, 10 times a second (Mission Planner's method) | each follower's autopilot (ArduCopter FOLLOW mode) |
+| Follower mode | GUIDED | FOLLOW, with `FOLL_*` parameters written by swarmctl |
+| Needs | the laptop and links up | the laptop relaying the leader's position (with one radio per drone, followers can't hear the leader directly) |
+| Tested in SITL | holds within 2 m at 5 m/s cruise | within 2 m at cruise, settles within 1 m |
+
+What swarmctl adds over Mission Planner's formation:
+* **Speed caps.** Formations hold together best at 2–5 m/s. The leader is capped at 5 m/s by default (`LOIT_SPEED` and `WPNAV_SPEED`). Followers' `WPNAV_SPEED` is set a few m/s higher, so they can always catch up. The original values are saved to disk and restored when the formation stops, or when the drone next connects if swarmctl was closed mid-flight.
+* **Slot correction.** ArduCopter on its own trails a moving GUIDED target by about 1.5 s (15 m at 10 m/s in SITL). swarmctl adds a velocity correction for each follower's slot error, which brings steady-state error under 1 m.
+* **Timing.** The leader's position is predicted forward by its age, so radio delay doesn't stretch the formation. Yaw goes in the same packet as the position, instead of a separate yaw command 10 times a second.
+* **Turning.** Slots can turn with the leader's heading (Mission Planner), its direction of travel, or stay fixed to north, so a leader yawing on the spot no longer swings the whole formation round.
+* **Checks and limits.** Slots closer than 3 m are refused, and followers never go below a minimum altitude.
+* **Losing the leader.** If the leader's position is lost, followers hold; after 10 s the formation stops and they go to LOITER. If the leader lands, the formation stops and followers hold.
+* **Pilot takeover.** If a pilot takes a follower over with its RC mode switch, that drone is dropped and the rest carry on.
+
+### First real flight checklist
+
+1. Try the exact formation in the **Simulate** tab with ArduPilot SITL first.
+2. Every drone has a unique `SYSID_THISMAV`, a working RC transmitter and a pilot, and `FLTMODE` switches that include LOITER. A mode switch on the RC always wins and takes that drone out of the swarm.
+3. Start with 2 drones, 10 m spacing, 1–2 m height steps between followers, and the leader at 2–3 m/s.
+4. Check every drone shows a live link chip and "sats" ≥ 10 before take-off.
+5. Know where Pause (spacebar), RTL and Land are before arming.
+
+## Safety model
+
+* **Pause** stops plans from advancing and puts drones in LOITER (or BRAKE without a good GPS fix). It remembers each drone's mode. Drones that haven't taken off yet are held on the ground.
+* **Resume** first checks each drone: link, GPS, battery ≥ 30 %, still holding. It resumes only the drones that pass and puts them back in their previous mode. ArduCopter continues the same mission item.
+* **Pilot or failsafe wins.** If a drone's mode changes and swarmctl didn't command it (RC switch, battery or fence failsafe), the drone is *excluded* from its plan. swarmctl never commands it again on its own.
+* **Every drone gets its own geofence:** its cell, plus its flight corridor, plus a margin, with every no-fly zone as an exclusion.
+* Every mode change is confirmed from the drone's heartbeat, not only from the command acknowledgement.
+* Pause, Resume, RTL and Land work on one drone, a group, the selected drones or the whole fleet (the *Applies to* menu).
+
+## Layout
+
+```
+swarmctl/
+  core.py        links + vehicle state store + MAVLink commands and mission protocol
+  links.py       UDP and serial link drivers (one link may carry many drones)
+  vehicle.py     per-drone state
+  safety.py      Pause/Resume, RTL, Land, Kill, pilot-override detection
+  flight.py      take off, set mode, disarm, fly here for any group
+  behaviors/     live swarm control: formation.py (ground-driven), follow.py (onboard FOLLOW)
+  connections.py saved SiK / UDP / TCP connections, serial port listing
+  planner.py     area splitting, lawnmower lanes, no-fly routing, fences, separation check
+  tasks.py       plan layers, upload + read-back, staggered launch, progress tracking
+  missions/      mission-type plugins (grid_survey.py is the first)
+  server.py      web server + WebSocket API (the UI uses only this API)
+  simulator.py   lightweight fake ArduCopter fleet (runs 100+ drones)
+  sim_manager.py starts/stops the fast sim or ArduPilot SITL from the UI
+  sitl/          default SITL copter parameters (from ArduPilot, GPLv3)
+  web/           the UI (Leaflet is bundled, so it works without internet)
+packaging/        PyInstaller build file
+tools/
+  sitl_fleet.py  start N real ArduCopter SITL instances
+  scale_test.py  100-drone load test
+tests/           planner, end-to-end (fake fleet) and SITL tests
+```
+
+## Writing a mission type
+
+Drop a file in `swarmctl/missions/` (or in a folder you pass with `--plugins`):
+
+```python
+from swarmctl.missions import MissionType, Param, items as mi
+
+class Perimeter(MissionType):
+    name = "Perimeter patrol"
+    altitude = Param(float, 30.0, unit="m")
+    speed = Param(float, 6.0, unit="m/s")
+
+    def plan(self, cell, drone, ctx):
+        # cell: this drone's share of the area; drone: sysid, home, transit_alt, profile
+        # ctx: lawnmower(), route() around no-fly zones, coordinate helpers
+        yield mi.takeoff(drone.transit_alt)
+        yield mi.speed(self.speed)
+        ...
+        yield mi.land(drone.home)
+```
+
+The UI builds the settings form from the `Param`s. The framework handles splitting, routing, fences, upload, verification, progress and Pause/Resume.
+
+## Writing a behavior
+
+Behaviors are live, closed-loop swarm control, the counterpart of mission types. Put a `.py` file in `~/swarmctl/plugins/` and restart. It appears in the Swarm tab with a form built from its `Param`s:
+
+```python
+from swarmctl.behaviors import Behavior, Param
+
+class Orbit(Behavior):
+    name = "Orbit the leader"
+    radius = Param(float, 15, unit="m", min=5)
+    period = Param(float, 60, unit="s", min=10)
+    uses_offsets = False                   # no formation editor for this one
+
+    def tick(self, swarm, dt):             # called 10 times a second
+        L = swarm.leader_now()             # leader position, predicted to now
+        for i, f in enumerate(swarm.followers):
+            ang = 360 * (swarm.time / self.period + i / len(swarm.followers))
+            lat, lon = swarm.offset(L.lat, L.lon, bearing=ang, distance=self.radius)
+            swarm.goto(f, lat, lon, L.alt)
+```
+
+The engine handles readiness checks, switching followers to GUIDED, Pause/Resume (paused followers drop out of `swarm.followers` and `swarm.time` stops), dropping a drone the pilot takes over, holding when the leader is lost, stopping when it lands, and speed caps. A behavior can also override `setup`, `teardown`, `on_pause`, `on_resume` and `on_follower_dropped`. `swarm.slot()`, `swarm.distance()`, `swarm.bearing()`, `swarm.hold()` and `swarm.log()` are there to help. Leaving the leader out (`uses_leader = False`) is how drone-show style behaviors will work later.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest                                       # planner + end-to-end with the fake fleet
+ARDUPILOT_DIR=~/ardupilot pytest tests/test_sitl.py -s     # against real ArduCopter SITL
+python tools/scale_test.py --count 100       # load test
+```
+
+Building SITL once: `git clone --recursive https://github.com/ArduPilot/ardupilot && cd ardupilot && ./waf configure --board sitl && ./waf copter`. Run it on Linux or WSL.
+
+SITL drones can also be started outside the program: `python tools/sitl_fleet.py --ardupilot ~/ardupilot --count 3`, then `swarmctl`.
+
+## Not done yet
+
+* Formations haven't flown on real hardware yet (SITL and the fake fleet only). Formation changes in flight, and collision-free joining when followers start far from their slots, are next.
+* The executable is built and tested on Linux only. Windows and macOS builds come from the CI workflow and haven't been run yet. The SITL download link is unverified.
+* Offline map tile cache. The map needs internet; drones and plans still show without it.
+* At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.
+* Battery sorties, handing a dropped drone's lanes to another drone, a gradual speed ramp on Resume, and camera presets (lane spacing is set by hand for now).
+* SiK radios and ESP32 bridges haven't been tested on real hardware yet. The dual-link logic has been exercised with the simulator.

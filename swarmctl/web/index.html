@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  // apply the saved theme before anything draws, so there is no flash
+  try { document.documentElement.dataset.theme = localStorage.getItem('swarmctl-theme') ||
+        (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); } catch (e) {}
+</script>
+<title>swarmctl</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <div class="brand">swarmctl</div>
+  <div id="links" class="links"></div>
+  <button id="btnConn" class="sm" title="SiK radios, WiFi bridges and other links">Connections…</button>
+  <div class="spacer"></div>
+  <label class="scope">Applies to
+    <select id="scope"></select>
+  </label>
+  <button id="btnPause" class="em pause" title="Spacebar">Pause</button>
+  <button id="btnResume" class="em resume" hidden>Resume…</button>
+  <button id="btnRtl" class="em rtl">RTL</button>
+  <button id="btnLand" class="em land">Land</button>
+  <button id="btnKill" class="em kill">Kill…</button>
+  <button id="btnTheme" class="ghost sm" title="Switch light / dark">Light</button>
+  <button id="btnQuit" class="ghost sm" title="Stop simulations and close swarmctl">Quit</button>
+</header>
+
+<main>
+  <aside id="fleet">
+    <div class="ph">
+      <h2>Fleet <span id="fleetCount" class="muted"></span></h2>
+      <div class="row">
+        <button id="selAll" class="sm">Select all</button>
+        <button id="selNone" class="sm">Clear</button>
+      </div>
+    </div>
+    <div id="vlist"></div>
+    <div class="groupbox">
+      <input id="groupName" placeholder="Group name" maxlength="30">
+      <button id="setGroup" class="sm">Group selected</button>
+      <button id="ungroup" class="sm">Ungroup</button>
+    </div>
+    <div id="detail" hidden></div>
+  </aside>
+
+  <section id="mapwrap">
+    <div id="map"></div>
+    <div id="drawbar" hidden>
+      <span id="drawMsg"></span>
+      <button id="drawUndo" class="sm">Undo point</button>
+      <button id="drawDone" class="sm primary">Finish</button>
+      <button id="drawCancel" class="sm">Cancel</button>
+    </div>
+    <div class="maptools">
+      <select id="basemap">
+        <option value="sat">Satellite</option>
+        <option value="light">Light grey</option>
+        <option value="dark">Dark grey</option>
+        <option value="osm">Street map</option>
+        <option value="none">No map (offline)</option>
+      </select>
+      <label><input type="checkbox" id="showFences"> Fences</label>
+      <label><input type="checkbox" id="showTrails" checked> Trails</label>
+    </div>
+  </section>
+
+  <aside id="plan">
+    <div class="tabs">
+      <button class="tab on" data-tab="layers">Plans</button>
+      <button class="tab" data-tab="new">New plan</button>
+      <button class="tab" data-tab="swarm">Swarm</button>
+      <button class="tab" data-tab="sim">Simulate</button>
+    </div>
+
+    <div id="tab-layers" class="tabbody">
+      <div id="layers"><p class="muted">No plans yet. Open <b>New plan</b> to draw one.</p></div>
+    </div>
+
+    <div id="tab-new" class="tabbody" hidden>
+      <div class="seg" id="kindSeg">
+        <button data-kind="split" class="on">Split an area</button>
+        <button data-kind="individual">One drone</button>
+      </div>
+      <p class="hint" id="kindHint"></p>
+
+      <label class="f">Name <input id="planName" placeholder="e.g. North field"></label>
+      <label class="f">Mission type <select id="missionType"></select></label>
+      <div id="params"></div>
+
+      <div class="f"><span>Drones</span>
+        <div id="dronePick"></div>
+      </div>
+
+      <div class="f"><span>Area</span>
+        <div class="row">
+          <button id="drawArea" class="sm">Draw area</button>
+          <button id="drawNofly" class="sm">Add no-fly zone</button>
+          <button id="clearDraw" class="sm">Clear</button>
+        </div>
+        <p class="hint" id="drawInfo">Nothing drawn.</p>
+      </div>
+
+      <button id="makePlan" class="primary wide">Generate preview</button>
+      <p id="planMsg" class="hint"></p>
+    </div>
+
+    <div id="tab-swarm" class="tabbody" hidden>
+      <h3 class="sec">Fly <span class="muted" id="flyScope"></span></h3>
+      <div class="row"><label class="inl">Take off to <input id="toAlt" type="number" min="2" max="120" value="10" style="width:64px"> m</label>
+        <button id="btnTakeoff" class="primary sm">Take off</button></div>
+      <div class="row"><select id="flyMode" aria-label="Flight mode"></select><button id="btnMode" class="sm">Set mode</button>
+        <button id="btnDisarm" class="sm" title="Disarm drones that are on the ground">Disarm</button></div>
+      <div class="row"><button id="btnFlyHere" class="sm">Fly here…</button>
+        <label class="inl">at <input id="flyAlt" type="number" min="2" max="120" placeholder="same" title="Leave empty to keep each drone's altitude" style="width:80px"> m</label></div>
+      <p class="hint">Uses <b>Applies to</b> in the top bar. Take off = GUIDED, arm and climb, one drone a second. Fly here moves the group together and keeps its spacing.</p>
+
+      <h3 class="sec">Formation</h3>
+      <label class="f">Behavior <select id="behKind"></select></label>
+      <p class="hint" id="behDesc"></p>
+      <label class="f">Leader <select id="behLeader"></select></label>
+      <div class="f"><span>Followers</span><div id="behFollowers" class="picks"></div></div>
+      <div class="pgrid">
+        <label>Shape <select id="fmShape">
+          <option value="v">V (behind)</option><option value="line">Line abreast</option><option value="column">Column (trail)</option>
+          <option value="echelon">Echelon right</option><option value="grid">Grid</option><option value="circle">Circle round leader</option></select></label>
+        <label>Spacing (m) <input id="fmSpacing" type="number" min="3" step="any" value="8"></label>
+        <label>Height step (m) <input id="fmStep" type="number" step="any" value="0" title="Each follower this much higher than the one before: extra safety margin"></label>
+        <label>&nbsp;<button id="fmApply" class="sm">Apply shape</button></label>
+      </div>
+      <div class="row"><button id="fmCapture" class="sm" title="Mission Planner's 'Update Pos': use where the followers are now">Use current positions</button></div>
+      <svg id="fmSvg" viewBox="-50 -50 100 100" aria-label="Formation editor: drag followers to move their slots"></svg>
+      <p class="hint">Leader at the centre, facing up. Drag a follower, or type its slot: <b>right</b>, <b>forward</b>, <b>up</b> in metres.</p>
+      <table id="fmTable" class="fmtable"></table>
+      <div id="behParams"></div>
+      <div class="row" style="margin-top:10px"><button id="behStart" class="primary">Start formation</button><button id="behCheck" class="sm">Check</button></div>
+      <div id="behMsg" class="hint"></div>
+      <div id="behRuns"></div>
+    </div>
+
+    <div id="tab-sim" class="tabbody" hidden>
+      <div class="seg" id="engSeg">
+        <button data-eng="fast" class="on">Fast simulator</button>
+        <button data-eng="sitl">ArduPilot SITL</button>
+      </div>
+      <p class="hint" id="engHint"></p>
+
+      <div class="pgrid">
+        <label>Drones <input id="simCount" type="number" min="1" max="250" value="5"></label>
+        <label>Swarms <input id="simGroups" type="number" min="1" max="50" value="1" title="Simulated drones are split evenly into this many groups"></label>
+        <label>Simulation speed
+          <select id="simSpeed">
+            <option value="0.5">0.5× (slow)</option><option value="1" selected>1× real time</option>
+            <option value="2">2×</option><option value="3">3×</option><option value="5">5×</option><option value="10">10×</option>
+          </select></label>
+        <label class="chk" id="dualWrap"><input type="checkbox" id="simDual"> Two links per drone</label>
+      </div>
+
+      <div class="f"><span>Launch site</span>
+        <div class="row">
+          <input id="simLat" type="number" step="any" value="-35.3632" aria-label="Latitude" style="flex:1">
+          <input id="simLon" type="number" step="any" value="149.1652" aria-label="Longitude" style="flex:1">
+        </div>
+        <button id="simHere" class="sm">Use map centre</button>
+      </div>
+
+      <div id="sitlBox" class="box" hidden>
+        <div id="sitlFound" class="hint"></div>
+        <label class="f">ArduCopter SITL build (file, or ArduPilot folder)
+          <input id="sitlPath" placeholder="e.g. C:\Users\you\Documents\Mission Planner\sitl\ArduCopter.elf"></label>
+        <button id="sitlSave" class="sm">Use this location</button>
+        <label class="f">Or download from
+          <input id="sitlUrl" placeholder="https://…/arducopter"></label>
+        <div class="row"><button id="sitlDl" class="sm">Download</button><span id="sitlDlState" class="hint"></span></div>
+      </div>
+
+      <div class="row" style="margin-top:12px">
+        <button id="simStart" class="primary">Start simulation</button>
+        <button id="simStop">Stop</button>
+      </div>
+      <div id="simState" class="simstate">No simulation running.</div>
+      <p class="hint">Simulation speed makes time run faster. The drones' flying speed is part of each plan: <b>New plan → Speed</b>.</p>
+    </div>
+  </aside>
+</main>
+
+<footer id="log"><div id="events"></div></footer>
+
+<dialog id="connDlg" class="wide">
+  <h3>Connections</h3>
+  <p class="muted">Each drone is recognised by its system ID (<b>SYSID_THISMAV</b>), not by which radio or port it comes in on. A drone heard on two links uses both.</p>
+  <table class="conntable"><thead><tr><th>Link</th><th>Status</th><th>Drones</th><th></th></tr></thead><tbody id="connRows"></tbody></table>
+  <h3 style="margin-top:14px">Add a connection</h3>
+  <div class="seg" id="connSeg">
+    <button data-k="serial" class="on">SiK radio (USB)</button><button data-k="udp">WiFi / UDP</button><button data-k="tcp">TCP</button>
+  </div>
+  <div id="connSerial" class="pgrid" style="margin-top:8px">
+    <label>Port <select id="connPort"></select></label>
+    <label>Baud <select id="connBaud"></select></label>
+  </div>
+  <div id="connUdp" class="pgrid" style="margin-top:8px" hidden>
+    <label>Listen on port <input id="connUdpPort" type="number" value="14550"></label>
+    <label>Also send to (optional) <input id="connUdpTarget" placeholder="192.168.4.1:14555"></label>
+  </div>
+  <div id="connTcp" class="pgrid" style="margin-top:8px" hidden>
+    <label>Address <input id="connHost" placeholder="192.168.2.1"></label>
+    <label>Port <input id="connTcpPort" type="number" value="5760"></label>
+  </div>
+  <p class="hint" id="connHint"></p>
+  <div class="row end">
+    <button id="connRefresh" class="sm">Refresh ports</button>
+    <span class="spacer"></span>
+    <button id="connAdd" class="primary">Connect</button>
+    <button id="connClose">Close</button>
+  </div>
+</dialog>
+
+<dialog id="resumeDlg">
+  <h3>Resume</h3>
+  <p class="muted">Drones go back to the mode they were in before the pause. Drones with problems keep holding.</p>
+  <table><thead><tr><th>Drone</th><th>Ready</th><th>Back to</th><th>Problem</th></tr></thead><tbody id="resumeRows"></tbody></table>
+  <div class="row end">
+    <button id="resumeCancel">Cancel</button>
+    <button id="resumeGo" class="primary">Resume ready drones</button>
+  </div>
+</dialog>
+
+<dialog id="killDlg">
+  <h3>Kill motors</h3>
+  <p>Force-disarms one drone immediately. <b>An airborne drone will fall.</b> Use only on the ground or in a real emergency.</p>
+  <label class="f">Drone <select id="killDrone"></select></label>
+  <label class="f">Type KILL to confirm <input id="killConfirm" autocomplete="off"></label>
+  <div class="row end">
+    <button id="killCancel">Cancel</button>
+    <button id="killGo" class="danger">Kill</button>
+  </div>
+</dialog>
+
+<dialog id="confirmDlg">
+  <p id="confirmMsg"></p>
+  <div class="row end">
+    <button id="confirmNo">Cancel</button>
+    <button id="confirmYes" class="primary">OK</button>
+  </div>
+</dialog>
+
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

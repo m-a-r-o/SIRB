@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmctl"
+version = "0.1.0"
+description = "Ground control for ArduPilot copter swarms"
+requires-python = ">=3.10"
+dependencies = ["pymavlink>=2.4.40", "aiohttp>=3.9", "shapely>=2.0", "numpy>=1.24", "pyserial>=3.5"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+
+[project.scripts]
+swarmctl = "swarmctl.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["swarmctl*"]
+
+[tool.setuptools.package-data]
+swarmctl = ["web/*", "web/vendor/*", "web/vendor/images/*", "sitl/*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "strict"

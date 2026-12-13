@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" pyinstaller
+      - name: Test
+        run: python -m pytest -q tests/test_planner.py tests/test_e2e.py tests/test_behaviors.py
+      - name: Build executable
+        run: pyinstaller --noconfirm packaging/swarmctl.spec
+      - name: Smoke-test the executable (5 simulated drones, UI served)
+        run: |
+          exe=dist/swarmctl; [ -f dist/swarmctl.exe ] && exe=dist/swarmctl.exe
+          "$exe" --no-window --sim 5 --data "$RUNNER_TEMP/swarmctl-data" --http-port 8099 > smoke.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8099/ | grep -q swarmctl; then ok=1; break; fi
+            sleep 1
+          done
+          sleep 5
+          kill $pid || true
+          cat smoke.log
+          [ "$ok" = 1 ] || { echo "executable did not serve the UI"; exit 1; }
+          grep -q "New drone found" smoke.log || { echo "no simulated drones seen"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swarmctl-${{ runner.os }}
+          path: dist/*

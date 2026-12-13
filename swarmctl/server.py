@@ -1,0 +1,247 @@
+"""Local web server: serves the UI and a WebSocket API.
+
+Everything the UI does goes through this API, so scripts and other tools can
+drive swarmctl exactly the way the UI does.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+import math
+
+from .behaviors import BEHAVIORS
+from .geo import LocalFrame
+from .missions import REGISTRY
+from .tasks import PlanConflict
+from .vehicle import MODE_IDS
+
+log = logging.getLogger("swarmctl.server")
+WEB = Path(__file__).parent / "web"
+
+
+class Server:
+    def __init__(self, core, safety, tasks, host="127.0.0.1", port=8080, sim=None, on_quit=None,
+                 conns=None, behaviors=None, flight=None):
+        self.core, self.safety, self.tasks = core, safety, tasks
+        self.conns, self.behaviors, self.flight = conns, behaviors, flight
+        self.sim = sim
+        self.on_quit = on_quit
+        self.host, self.port = host, port
+        self.clients: set[web.WebSocketResponse] = set()
+        self.app = web.Application()
+        self.app.router.add_get("/ws", self.ws)
+        self.app.router.add_get("/", lambda r: web.FileResponse(WEB / "index.html"))
+        self.app.router.add_static("/", WEB)
+
+    async def start(self):
+        runner = web.AppRunner(self.app)
+        await runner.setup()
+        await web.TCPSite(runner, self.host, self.port).start()
+        self.core._tasks.append(asyncio.create_task(self._push()))
+
+    # ------------------------------------------------------------- push
+    def snapshot(self) -> dict:
+        prog = {}
+        for L in self.tasks.layers.values():
+            prog[L.id] = {str(s): self.tasks.progress(L, s) for s in L.drones}
+        return {
+            "type": "snapshot", "t": time.time(),
+            "vehicles": [v.to_dict() for v in sorted(self.core.vehicles.values(), key=lambda v: v.sysid)],
+            "groups": self.core.groups,
+            "links": [l.info() for l in self.core.links],
+            "layers_version": self.tasks.version,
+            "progress": prog,
+            "sim": self.sim.status() if self.sim else None,
+            "behaviors": self.behaviors.status() if self.behaviors else [],
+        }
+
+    async def _push(self):
+        tick = 0
+        sent_version = {}
+        last_event = {}
+        while True:
+            await asyncio.sleep(0.2)
+            tick += 1
+            if not self.clients:
+                continue
+            snap = self.snapshot()
+            trails = None
+            if tick % 5 == 0:
+                trails = {"type": "trails", "trails": {str(v.sysid): v.trail[-200:] for v in self.core.vehicles.values()}}
+            for ws in list(self.clients):
+                try:
+                    le = last_event.get(ws, 0)
+                    snap["events"] = [e for e in self.core.events if e["id"] > le]
+                    if snap["events"]:
+                        last_event[ws] = snap["events"][-1]["id"]
+                    await ws.send_str(json.dumps(snap))
+                    if sent_version.get(ws) != self.tasks.version:
+                        sent_version[ws] = self.tasks.version
+                        await ws.send_str(json.dumps({"type": "layers", "layers": self.tasks.layer_list()}))
+                    if trails:
+                        await ws.send_str(json.dumps(trails))
+                except Exception:
+                    self.clients.discard(ws)
+
+    # ------------------------------------------------------------- API
+    async def ws(self, request):
+        ws = web.WebSocketResponse(heartbeat=10)
+        await ws.prepare(request)
+        self.clients.add(ws)
+        await ws.send_str(json.dumps({"type": "hello", "missions": [m.describe() for m in REGISTRY.values()],
+                                      "behaviors": [b.describe() for b in BEHAVIORS.values()],
+                                      "modes": sorted(MODE_IDS)}))
+        try:
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                req = json.loads(msg.data)
+                asyncio.ensure_future(self._handle(ws, req))
+        finally:
+            self.clients.discard(ws)
+        return ws
+
+    async def _handle(self, ws, req):
+        rid = req.get("id")
+        try:
+            result = await self.dispatch(req)
+            reply = {"type": "reply", "id": rid, "ok": True, "result": result}
+        except PlanConflict as e:
+            reply = {"type": "reply", "id": rid, "ok": False, "error": str(e), "conflict": e.layers}
+        except Exception as e:
+            log.exception("op %s failed", req.get("op"))
+            reply = {"type": "reply", "id": rid, "ok": False, "error": str(e)}
+        try:
+            await ws.send_str(json.dumps(reply, default=str))
+        except Exception:
+            pass
+
+    async def dispatch(self, r: dict):
+        op = r.get("op")
+        c, s, t = self.core, self.safety, self.tasks
+        if op == "pause":
+            return await s.pause(r.get("scope"))
+        if op == "resume_report":
+            return s.resume_report(r.get("scope"))
+        if op == "resume":
+            return await s.resume(r.get("scope"), r.get("only_ready", True))
+        if op == "rtl":
+            return await s.rtl(r.get("scope"))
+        if op == "land":
+            return await s.land(r.get("scope"))
+        if op == "kill":
+            if r.get("confirm") != "KILL":
+                raise ValueError("Kill needs confirmation")
+            return await s.kill(int(r["sysid"]))
+        if op == "mode":
+            ok = await c.set_mode(int(r["sysid"]), MODE_IDS[r["mode"]])
+            return {"ok": ok}
+        if op == "set_group":
+            c.set_group([int(x) for x in r["ids"]], r.get("group", ""))
+            return {}
+        if op == "rename":
+            c.vehicles[int(r["sysid"])].name = r.get("name", "")
+            c.save_registry()
+            return {}
+        if op == "set_profile":
+            c.vehicles[int(r["sysid"])].profile.update(r.get("profile", {}))
+            c.save_registry()
+            return {}
+        if op == "plan":
+            L = t.plan(kind=r["kind"], mission_type=r["mission_type"], params=r.get("params", {}),
+                       area=[tuple(p) for p in r["area"]], nofly=[[tuple(p) for p in nf] for nf in r.get("nofly", [])],
+                       drones=[int(x) for x in r["drones"]], name=r.get("name", ""), replace=r.get("replace", False))
+            return {"layer_id": L.id, "warnings": L.warnings}
+        if op == "delete_layer":
+            t.delete(r["layer_id"])
+            return {}
+        if op == "set_visible":
+            t.set_visible(r["layer_id"], bool(r["visible"]))
+            return {}
+        if op == "upload":
+            return await t.upload(r["layer_id"], r.get("fences", True))
+        if op == "launch":
+            return await t.launch(r["layer_id"], float(r.get("stagger", 4)))
+        if op == "abort":
+            return await t.abort(r["layer_id"])
+        # ---- connections
+        if op == "connections":
+            return self.conns.status()
+        if op == "conn_add":
+            return await self.conns.add(r["spec"], save=r.get("save", True))
+        if op == "conn_remove":
+            return self.conns.remove(r["name"])
+        # ---- hands-on flight
+        f = self.flight
+        if op == "takeoff":
+            return await f.takeoff(r.get("scope"), float(r.get("alt", 10)))
+        if op == "scope_mode":
+            return await f.set_mode(r.get("scope"), r["mode"])
+        if op == "disarm":
+            return await f.disarm(r.get("scope"))
+        if op == "fly_to":
+            alt = r.get("alt")
+            return await f.fly_to(r.get("scope"), float(r["lat"]), float(r["lon"]),
+                                  float(alt) if alt not in (None, "") else None)
+        # ---- behaviors
+        b = self.behaviors
+        if op == "beh_check":
+            return {"problems": b.check(r["kind"], _int(r.get("leader")), [int(x) for x in r.get("followers", [])],
+                                        {int(k): tuple(v) for k, v in r.get("offsets", {}).items()})}
+        if op == "beh_start":
+            return await b.start(r["kind"], r.get("params", {}), _int(r.get("leader")),
+                                 [int(x) for x in r.get("followers", [])],
+                                 {int(k): tuple(v) for k, v in r.get("offsets", {}).items()})
+        if op == "beh_stop":
+            return await b.stop(r["id"])
+        if op == "capture_offsets":
+            return self.capture_offsets(_int(r.get("leader")), [int(x) for x in r.get("followers", [])],
+                                        bool(r.get("north", False)))
+        m = self.sim
+        if op == "sim_start":
+            return await m.start(r.get("engine", "fast"), int(r.get("count", 5)), int(r.get("groups", 1)),
+                                 float(r.get("speedup", 1)), float(r.get("lat", -35.3632)), float(r.get("lon", 149.1652)),
+                                 bool(r.get("dual", False)))
+        if op == "sim_stop":
+            return await m.stop()
+        if op == "sim_speed":
+            return await m.set_speed(float(r["speedup"]))
+        if op == "sitl_path":
+            m.set_sitl_path(r.get("path", ""))
+            return m.status()
+        if op == "sitl_download":
+            return await m.download_sitl(r.get("url"))
+        if op == "quit":
+            if self.on_quit:
+                asyncio.get_running_loop().call_later(0.3, self.on_quit)
+            return {}
+        raise ValueError(f"Unknown op {op}")
+
+    def capture_offsets(self, leader: int | None, followers: list[int], north: bool) -> dict:
+        """Followers' current places relative to the leader as (right, forward, up) slots:
+        Mission Planner's "Update Pos" button."""
+        L = self.core.vehicles.get(leader) if leader is not None else None
+        if L is None or L.lat is None:
+            raise ValueError("The leader has no position yet")
+        f = LocalFrame(L.lat, L.lon)
+        h = 0.0 if north else math.radians(L.heading)
+        out = {}
+        for s in followers:
+            v = self.core.vehicles.get(s)
+            if v is None or v.lat is None or s == leader:
+                continue
+            east, north_m = f.to_xy(v.lat, v.lon)
+            fwd = north_m * math.cos(h) + east * math.sin(h)
+            right = -north_m * math.sin(h) + east * math.cos(h)
+            out[s] = [round(right, 1), round(fwd, 1), round(v.alt - L.alt, 1)]
+        return {"offsets": out}
+
+
+def _int(x):
+    return None if x in (None, "") else int(x)

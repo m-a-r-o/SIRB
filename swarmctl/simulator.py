@@ -1,0 +1,482 @@
+"""Lightweight fake ArduCopter fleet that speaks MAVLink 2 over UDP.
+
+It is not a flight simulator: it models just enough ArduCopter behaviour
+(modes, arming, takeoff, guided targets, AUTO missions, fences, RTL, battery)
+to exercise the ground station, and is cheap enough to run 100 of them.
+For real-firmware testing use ArduPilot SITL instead.
+
+    python -m swarmctl.simulator --count 5
+    python -m swarmctl.simulator --count 5 --dual         # every drone on two links
+    python -m swarmctl.simulator --count 100 --speedup 5
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import math
+import os
+import random
+import time
+
+os.environ.setdefault("MAVLINK20", "1")
+from pymavlink.dialects.v20 import ardupilotmega as mavlink  # noqa: E402
+from shapely.geometry import Point, Polygon  # noqa: E402
+
+STABILIZE, ALT_HOLD, AUTO, GUIDED, LOITER, RTL, LAND, BRAKE, FOLLOW = 0, 2, 3, 4, 5, 6, 9, 17, 23
+KNOWN_MODES = {0, 2, 3, 4, 5, 6, 9, 17, 23}
+EARTH_R = 6378137.0
+
+
+class _Proto(asyncio.DatagramProtocol):
+    def __init__(self, link):
+        self.link = link
+
+    def datagram_received(self, data, addr):
+        self.link.on_bytes(data)
+
+
+class Link:
+    """One radio/WiFi link of a fake drone: a UDP socket that talks to a GCS address."""
+
+    def __init__(self, copter, gcs):
+        self.copter = copter
+        self.gcs = gcs
+        self.mav = mavlink.MAVLink(None, srcSystem=copter.sysid, srcComponent=1)
+        self.mav.robust_parsing = True
+        self.transport = None
+        self.up = True
+
+    async def open(self):
+        loop = asyncio.get_running_loop()
+        self.transport, _ = await loop.create_datagram_endpoint(lambda: _Proto(self), local_addr=("0.0.0.0", 0))
+
+    def on_bytes(self, data):
+        if not self.up:
+            return
+        for m in self.mav.parse_buffer(data) or []:
+            tgt = getattr(m, "target_system", None)
+            if tgt not in (None, 0, self.copter.sysid):
+                continue
+            self.copter.handle(m, self)
+
+    def send(self, msg):
+        if self.up and self.transport:
+            self.transport.sendto(msg.pack(self.mav), self.gcs)
+
+
+class FakeCopter:
+    def __init__(self, sysid, home, gcs_addrs, speedup=1.0, endurance_min=20.0):
+        self.sysid = sysid
+        self.home = home  # lat, lon
+        self.links = [Link(self, g) for g in gcs_addrs]
+        self.speedup = speedup
+        self.x = self.y = self.z = 0.0          # m east, north, up from home
+        self.heading = 0.0
+        self.mode = STABILIZE
+        self.armed = False
+        self.speed = 10.0
+        self.target = None                      # (x, y, z)
+        self.battery = 100.0
+        self.endurance_s = endurance_min * 60
+        self.mission = {0: [], 1: []}           # mission_type -> items
+        self.seq = 0
+        self.mission_running = False
+        self.rtl_phase = None
+        self.params = {"RTL_ALT": 1500.0, "FENCE_ENABLE": 0.0, "BATT_LOW_PCT": 20.0, "WPNAV_SPEED": 1000.0, "LOIT_SPEED": 1250.0,
+                       "SYSID_THISMAV": float(sysid)}
+        self.intervals = {0: 1.0, 33: 0.25, 1: 1.0, 24: 1.0, 74: 1.0, 42: 1.0}
+        self.last_sent = {}
+        self.upload = None                      # (mission_type, count, items, link)
+        self.status_texts = []
+        self.phase = random.random()
+        self.vel = (0.0, 0.0, 0.0)              # m/s north, east, up (measured from motion)
+        self.ff = None                          # GUIDED velocity feed-forward (vn, ve, vu)
+        self.lead = None                        # FOLLOW: (time, x, y, z, vn, ve, hdg) of the leader
+
+    # -- geometry ---------------------------------------------------------- #
+    def ll(self, x=None, y=None):
+        x = self.x if x is None else x
+        y = self.y if y is None else y
+        lat = self.home[0] + math.degrees(y / EARTH_R)
+        lon = self.home[1] + math.degrees(x / (EARTH_R * math.cos(math.radians(self.home[0]))))
+        return lat, lon
+
+    def xy(self, lat, lon):
+        x = math.radians(lon - self.home[1]) * EARTH_R * math.cos(math.radians(self.home[0]))
+        y = math.radians(lat - self.home[0]) * EARTH_R
+        return x, y
+
+    @property
+    def airborne(self):
+        return self.z > 0.3
+
+    # -- outgoing ------------------------------------------------------------ #
+    def send_all(self, msg):
+        for l in self.links:
+            l.send(msg)
+
+    def text(self, s, severity=6):
+        self.send_all(mavlink.MAVLink_statustext_message(severity, s.encode()[:50]))
+
+    def ack(self, link, cmd, result):
+        link.send(mavlink.MAVLink_command_ack_message(cmd, result, 0, 0, 255, 190))
+
+    def stream(self, now):
+        now += self.phase          # real drones aren't synchronised: spread their streams out
+        for msgid, iv in self.intervals.items():
+            if iv <= 0 or now - self.last_sent.get(msgid, 0) < iv:
+                continue
+            self.last_sent[msgid] = now
+            m = self.make(msgid)
+            if m is not None:
+                self.send_all(m)
+
+    def make(self, msgid):
+        lat, lon = self.ll()
+        if msgid == 0:
+            base = mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (mavlink.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0)
+            st = mavlink.MAV_STATE_ACTIVE if self.armed else mavlink.MAV_STATE_STANDBY
+            return mavlink.MAVLink_heartbeat_message(mavlink.MAV_TYPE_QUADROTOR, mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                                                     base, self.mode, st, 3)
+        if msgid == 33:
+            return mavlink.MAVLink_global_position_int_message(
+                int(time.monotonic() * 1000) & 0xFFFFFFFF, int(lat * 1e7), int(lon * 1e7),
+                int((self.z + 580) * 1000), int(self.z * 1000), int(self.vel[0] * 100), int(self.vel[1] * 100),
+                int(-self.vel[2] * 100), int(self.heading * 100) % 36000)
+        if msgid == 1:
+            volt = int((12.6 - (100 - self.battery) * 0.03) * 1000)
+            pre = 0x10000000  # pre-arm checks pass once battery is above the low level
+            health = pre if self.battery > self.params["BATT_LOW_PCT"] else 0
+            return mavlink.MAVLink_sys_status_message(pre, pre, health, 500, volt, 1000, int(self.battery), 0, 0, 0, 0, 0, 0)
+        if msgid == 24:
+            return mavlink.MAVLink_gps_raw_int_message(int(time.time() * 1e6), 3, int(lat * 1e7), int(lon * 1e7),
+                                                       int((self.z + 580) * 1000), 80, 120, 0, 0, 14)
+        if msgid == 74:
+            return mavlink.MAVLink_vfr_hud_message(0, 0, int(self.heading), 0, self.z, 0)
+        if msgid == 42:
+            n = len(self.mission[0])
+            return mavlink.MAVLink_mission_current_message(self.seq, n, 0, 0)
+        if msgid == 242:
+            return mavlink.MAVLink_home_position_message(int(self.home[0] * 1e7), int(self.home[1] * 1e7), 580000,
+                                                         0, 0, 0, [1, 0, 0, 0], 0, 0, 0)
+        return None
+
+    # -- incoming ------------------------------------------------------------ #
+    def handle(self, m, link):
+        t = m.get_type()
+        if t == "COMMAND_LONG":
+            self.command(m, link)
+        elif t == "SET_MODE":
+            self.set_mode(m.custom_mode)
+        elif t == "SET_POSITION_TARGET_GLOBAL_INT":
+            if self.mode == GUIDED and self.armed:
+                x, y = self.xy(m.lat_int / 1e7, m.lon_int / 1e7)
+                self.target = (x, y, m.alt)
+                self.ff = None if m.type_mask & 0b111000 else (m.vx, m.vy, -m.vz)
+                self.target_time = time.monotonic()
+        elif t == "GLOBAL_POSITION_INT" and m.get_srcSystem() == int(self.params.get("FOLL_SYSID", -1)):
+            # a relayed leader position (onboard FOLLOW mode)
+            x, y = self.xy(m.lat / 1e7, m.lon / 1e7)
+            self.lead = (time.monotonic(), x, y, m.relative_alt / 1000.0, m.vx / 100.0, m.vy / 100.0, m.hdg / 100.0)
+        elif t == "PARAM_SET":
+            name = m.param_id if isinstance(m.param_id, str) else m.param_id.decode()
+            self.params[name] = float(m.param_value)
+            if name == "WPNAV_SPEED":
+                self.speed = float(m.param_value) / 100.0
+            link.send(mavlink.MAVLink_param_value_message(name.encode(), m.param_value, 9, len(self.params), 0))
+        elif t == "PARAM_REQUEST_READ":
+            name = m.param_id if isinstance(m.param_id, str) else m.param_id.decode()
+            if name in self.params:
+                link.send(mavlink.MAVLink_param_value_message(name.encode(), self.params[name], 9, len(self.params), 0))
+        elif t == "MISSION_COUNT":
+            self.upload = [m.mission_type, m.count, [], link]
+            if m.count == 0:
+                self.mission[m.mission_type] = []
+                link.send(mavlink.MAVLink_mission_ack_message(255, 190, 0, m.mission_type))
+                self.upload = None
+            else:
+                link.send(mavlink.MAVLink_mission_request_int_message(255, 190, 0, m.mission_type))
+        elif t == "MISSION_ITEM_INT" and self.upload:
+            mt, count, got, ulink = self.upload
+            if m.seq == len(got):
+                got.append(m)
+            if len(got) < count:
+                ulink.send(mavlink.MAVLink_mission_request_int_message(255, 190, len(got), mt))
+            else:
+                self.mission[mt] = got
+                if mt == 0:
+                    self.seq = 0
+                    self.mission_running = False
+                ulink.send(mavlink.MAVLink_mission_ack_message(255, 190, 0, mt))
+                self.upload = None
+        elif t == "MISSION_REQUEST_LIST":
+            link.send(mavlink.MAVLink_mission_count_message(255, 190, len(self.mission[m.mission_type]), m.mission_type))
+        elif t in ("MISSION_REQUEST_INT", "MISSION_REQUEST"):
+            items = self.mission[m.mission_type]
+            if m.seq < len(items):
+                it = items[m.seq]
+                link.send(mavlink.MAVLink_mission_item_int_message(
+                    255, 190, it.seq, it.frame, it.command, 0, it.autocontinue, it.param1, it.param2, it.param3,
+                    it.param4, it.x, it.y, it.z, m.mission_type))
+
+    def command(self, m, link):
+        c = m.command
+        if c == mavlink.MAV_CMD_DO_SET_MODE:
+            self.ack(link, c, 0 if self.set_mode(int(m.param2)) else 4)
+        elif c == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
+            if m.param1 == 1:
+                ok = (not self.armed and not self.airborne and self.mode in (GUIDED, LOITER, STABILIZE, ALT_HOLD)
+                      and self.battery > self.params["BATT_LOW_PCT"])
+                if ok:
+                    self.armed = True
+                self.ack(link, c, 0 if ok else 4)
+            else:
+                ok = not self.airborne or m.param2 == 21196
+                if ok:
+                    self.disarm()
+                self.ack(link, c, 0 if ok else 4)
+        elif c == mavlink.MAV_CMD_NAV_TAKEOFF:
+            ok = self.mode == GUIDED and self.armed and not self.airborne
+            if ok:
+                self.target = (self.x, self.y, m.param7)
+            self.ack(link, c, 0 if ok else 4)
+        elif c == mavlink.MAV_CMD_DO_CHANGE_SPEED:
+            if m.param2 > 0:
+                self.speed = m.param2
+            self.ack(link, c, 0)
+        elif c == mavlink.MAV_CMD_MISSION_START:
+            ok = self.mode == AUTO and self.armed and len(self.mission[0]) > 1
+            if ok:
+                self.mission_running = True
+                self.seq = 1
+            self.ack(link, c, 0 if ok else 4)
+        elif c == mavlink.MAV_CMD_SET_MESSAGE_INTERVAL:
+            iv = m.param2
+            self.intervals[int(m.param1)] = 0 if iv < 0 else (1.0 if iv == 0 else iv / 1e6)
+            self.ack(link, c, 0)
+        elif c == mavlink.MAV_CMD_REQUEST_MESSAGE:
+            msg = self.make(int(m.param1))
+            self.ack(link, c, 0 if msg else 3)
+            if msg:
+                link.send(msg)
+        else:
+            self.ack(link, c, 3)  # unsupported
+
+    def set_mode(self, mode):
+        if mode not in KNOWN_MODES:
+            return False
+        if mode == AUTO and len(self.mission[0]) <= 1:
+            return False
+        if mode == FOLLOW and not self.params.get("FOLL_ENABLE"):
+            self.text("Set FOLL_ENABLE = 1", 4)
+            return False
+        prev = self.mode
+        self.mode = mode
+        if mode in (LOITER, BRAKE, ALT_HOLD, STABILIZE):
+            self.target = (self.x, self.y, self.z) if self.airborne else None
+        elif mode == GUIDED:
+            self.target = (self.x, self.y, self.z) if self.airborne else None
+            self.ff = None
+        elif mode == RTL:
+            self.rtl_phase = "climb"
+        elif mode == AUTO:
+            # ArduCopter resumes the current mission item when re-entering AUTO in flight
+            if self.airborne and self.seq > 0:
+                self.mission_running = True
+        return True
+
+    def disarm(self):
+        self.armed = False
+        self.mission_running = False
+        self.target = None
+
+    # -- physics ------------------------------------------------------------- #
+    def fly_to(self, tx, ty, tz, dt, vmax=None):
+        dx, dy = tx - self.x, ty - self.y
+        d = math.hypot(dx, dy)
+        step = (vmax or self.speed) * dt
+        if d > 0.01:
+            self.heading = (math.degrees(math.atan2(dx, dy)) + 360) % 360
+            f = min(1.0, step / d)
+            self.x += dx * f
+            self.y += dy * f
+        dz = tz - self.z
+        vz = 2.5 if dz > 0 else 1.5
+        self.z += max(-vz * dt, min(vz * dt, dz))
+        return math.hypot(tx - self.x, ty - self.y) < 1.5 and abs(tz - self.z) < 0.5
+
+    def land_step(self, dt):
+        self.z = max(0.0, self.z - 1.0 * dt)
+        if self.z <= 0.0 and self.armed:
+            self.disarm()
+            self.text("Landed, disarmed")
+
+    def step(self, dt):
+        x0, y0, z0 = self.x, self.y, self.z
+        self._step(dt)
+        if dt > 0:
+            self.vel = ((self.y - y0) / dt, (self.x - x0) / dt, (self.z - z0) / dt)
+
+    def follow_step(self, dt):
+        if self.lead is None or time.monotonic() - self.lead[0] > 3.0:
+            return                               # no leader: hold
+        _, lx, ly, lz, vn, ve, hdg = self.lead
+        age = min(time.monotonic() - self.lead[0], 1.0)
+        lx, ly = lx + ve * age, ly + vn * age
+        fwd, right = self.params.get("FOLL_OFS_X", 0.0), self.params.get("FOLL_OFS_Y", 0.0)
+        h = math.radians(hdg) if self.params.get("FOLL_OFS_TYPE", 0) == 1 else 0.0
+        north = fwd * math.cos(h) - right * math.sin(h)
+        east = fwd * math.sin(h) + right * math.cos(h)
+        self.fly_to(lx + east, ly + north, max(lz - self.params.get("FOLL_OFS_Z", 0.0), 1.0), dt,
+                    vmax=self.speed + math.hypot(vn, ve))
+
+    def _step(self, dt):
+        if self.armed:
+            self.battery = max(0.0, self.battery - 100.0 * dt / self.endurance_s * (1.0 if self.airborne else 0.1))
+        if not self.armed:
+            self.z = max(0.0, self.z - 3 * dt)
+            return
+        # failsafes
+        if self.airborne and self.battery < self.params["BATT_LOW_PCT"] and self.mode not in (RTL, LAND):
+            self.text("Battery failsafe", 2)
+            self.set_mode(RTL)
+        if self.airborne and self.params.get("FENCE_ENABLE") and self.mode not in (RTL, LAND) and self.fence_breached():
+            self.text("Fence breach", 2)
+            self.set_mode(RTL)
+
+        if self.mode == AUTO and self.mission_running:
+            self.auto_step(dt)
+        elif self.mode == RTL:
+            self.rtl_step(dt)
+        elif self.mode == LAND:
+            self.land_step(dt)
+        elif self.mode == FOLLOW:
+            self.follow_step(dt)
+        elif self.target is not None:
+            if self.mode == GUIDED and self.ff is not None:
+                # position + velocity target: the target moves with the feed-forward until the next one
+                if time.monotonic() - getattr(self, "target_time", 0) < 3.0:
+                    tx, ty, tz = self.target
+                    self.target = (tx + self.ff[1] * dt, ty + self.ff[0] * dt, tz + self.ff[2] * dt)
+                else:
+                    self.ff = None
+                self.fly_to(*self.target, dt, vmax=self.speed + math.hypot(*self.ff[:2]) if self.ff else None)
+            else:
+                self.fly_to(*self.target, dt)
+
+    def auto_step(self, dt):
+        items = self.mission[0]
+        if self.seq >= len(items):
+            self.mission_running = False
+            return
+        it = items[self.seq]
+        c = it.command
+        if c == 22:
+            if self.fly_to(self.x, self.y, it.z, dt):
+                self.advance()
+        elif c == 16:
+            tx, ty = self.xy(it.x / 1e7, it.y / 1e7)
+            if self.fly_to(tx, ty, it.z, dt):
+                self.advance()
+        elif c == 21:
+            tx, ty = (self.xy(it.x / 1e7, it.y / 1e7) if (it.x or it.y) else (self.x, self.y))
+            if math.hypot(tx - self.x, ty - self.y) > 1.5:
+                self.fly_to(tx, ty, self.z, dt)
+            else:
+                self.land_step(dt)
+        elif c == 20:
+            self.set_mode(RTL)
+        elif c == 178:
+            if it.param2 > 0:
+                self.speed = it.param2
+            self.advance()
+        else:
+            self.advance()
+
+    def advance(self):
+        self.send_all(mavlink.MAVLink_mission_item_reached_message(self.seq))
+        self.seq += 1
+
+    def rtl_step(self, dt):
+        rtl_alt = self.params["RTL_ALT"] / 100
+        if self.rtl_phase == "climb":
+            if self.fly_to(self.x, self.y, max(self.z, rtl_alt), dt):
+                self.rtl_phase = "return"
+        elif self.rtl_phase == "return":
+            if self.fly_to(0, 0, self.z, dt):
+                self.rtl_phase = "land"
+        else:
+            self.land_step(dt)
+
+    def fence_breached(self):
+        items = self.mission[1]
+        if not items:
+            return False
+        p = Point(*self.ll()[::-1])
+        incl = [(i.y / 1e7, i.x / 1e7) for i in items if i.command == 5001]
+        if len(incl) >= 3 and not Polygon(incl).contains(p):
+            return True
+        excl, groups = [], []
+        for i in items:
+            if i.command == 5002:
+                excl.append((i.y / 1e7, i.x / 1e7))
+                if len(excl) == int(i.param1):
+                    groups.append(excl)
+                    excl = []
+        return any(Polygon(g).contains(p) for g in groups if len(g) >= 3)
+
+
+async def run(count, gcs_addrs, lat, lon, speedup, spacing=5.0, start_sysid=1, seed=1, ctrl=None):
+    """Run a fake fleet until cancelled. `ctrl` (a dict) can change "speedup" while running."""
+    random.seed(seed)
+    ctrl = ctrl if ctrl is not None else {}
+    ctrl.setdefault("speedup", speedup)
+    copters = []
+    try:
+        for i in range(count):
+            north = -(i // 10) * spacing
+            east = (i % 10) * spacing
+            hlat = lat + math.degrees(north / EARTH_R)
+            hlon = lon + math.degrees(east / (EARTH_R * math.cos(math.radians(lat))))
+            c = FakeCopter(start_sysid + i, (hlat, hlon), gcs_addrs, ctrl["speedup"])
+            for l in c.links:
+                await l.open()
+            copters.append(c)
+        dt_real = 0.05
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(dt_real)
+            now = time.monotonic()
+            dt = (now - last) * ctrl["speedup"]
+            last = now
+            for c in copters:
+                c.step(dt)
+                c.stream(now)
+    finally:
+        for c in copters:
+            for l in c.links:
+                if l.transport:
+                    l.transport.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--count", type=int, default=5)
+    ap.add_argument("--gcs", default="127.0.0.1:14550", help="GCS address for link 1")
+    ap.add_argument("--dual", action="store_true", help="also send on a second link (GCS port + 1)")
+    ap.add_argument("--lat", type=float, default=-35.3632)
+    ap.add_argument("--lon", type=float, default=149.1652)
+    ap.add_argument("--speedup", type=float, default=1.0)
+    ap.add_argument("--start-sysid", type=int, default=1)
+    a = ap.parse_args()
+    host, port = a.gcs.split(":")
+    addrs = [(host, int(port))] + ([(host, int(port) + 1)] if a.dual else [])
+    print(f"{a.count} fake copters -> {addrs}, speedup x{a.speedup}")
+    try:
+        asyncio.run(run(a.count, addrs, a.lat, a.lon, a.speedup, start_sysid=a.start_sysid))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
