@@ -81,5 +81,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l out
-          gh release create "$GITHUB_REF_NAME" out/*.zip --repo "$GITHUB_REPOSITORY" \
-            --title "SIRB swarmctl $GITHUB_REF_NAME" --generate-notes
+          # The release may already exist if it was made on GitHub's Releases page: then just attach the zips.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" out/*.zip --repo "$GITHUB_REPOSITORY" \
+              --title "SIRB swarmctl $GITHUB_REF_NAME" --generate-notes
+          fi

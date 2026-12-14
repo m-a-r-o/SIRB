@@ -103,6 +103,7 @@ Work on `main` as usual: every push runs the tests and builds all three systems,
    ```bash
    git push origin v0.2.0
    ```
+   Or, on GitHub: **Releases → Draft a new release → Choose a tag**, type `v0.2.0`, pick **Create new tag on publish**, target `main`, and **Publish release**.
 3. GitHub builds and tests Windows, macOS and Linux, then publishes **Release v0.2.0** with one zip per system and notes listing the changes since the last release. The build refuses a tag that doesn't match `pyproject.toml`.
 
 ## Building the executable yourself
