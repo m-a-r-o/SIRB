@@ -64,7 +64,6 @@
       <div class="row"><strong>Command station</strong><button class="sm" id="changeAltitude">Altitude</button><button class="sm" id="locate">Locate</button></div>
       <select id="stationScope" aria-label="Command recipients"></select>
       <div id="readiness" class="hint"></div>
-      <button id="stationMessages" class="messageLink" hidden>View drone messages</button>
               <div class="row"><label class="inl">Take off to <input id="toAlt" type="number" min="2" max="120" value="10" style="width:64px"> m</label>
         <button id="btnTakeoff" class="primary sm" data-tip="Take off|GUIDED, arm and climb to the height, one drone a second.">Take off</button></div>
       <div id="quick">
@@ -73,6 +72,7 @@
         <button class="sm" id="quickRtl">RTL</button>
         <button class="sm" id="quickLand">Land</button>
       </div>
+      <button id="stationMessages" class="messageLink" hidden>View drone messages</button>
       <details id="moreCommands"><summary>More commands</summary>
         <div class="row"><select id="flyMode" aria-label="Flight mode"></select><button id="btnMode" class="sm">Set mode</button>
         <button id="btnDisarm" class="sm" data-tip="Disarm drones that are on the ground">Disarm</button></div>
@@ -117,6 +117,8 @@
     </div>
 
     <div id="tab-layers" class="tabbody">
+      <label class="fenceSwitch" data-tip="Geofences|On: each drone gets its plan area as a fence and can't be moved outside it (on a breach it returns home). Off: no fence is written and fences already on linked drones are switched off now, so you can drag a drone anywhere. Starts on each time swarmctl opens."><input type="checkbox" id="useFences" checked> Use geofences on drones</label>
+      <p id="fencesOffNote" class="hint warn" hidden>Geofences are off. Drones can be moved outside their plan areas. Keep them in sight.</p>
       <div id="savedDrafts"></div><div id="layers"><p class="muted">No plans yet. Open <b>New plan</b> to draw one.</p></div>
     </div>
 
@@ -283,8 +285,8 @@
             <div class="row"><button class="sm ghost" id="swExpand">Expand preview</button>
               <button class="sm ghost" id="swUndo">Undo</button><button class="sm ghost" id="swResetShape">Reset</button></div>
           </div>
-          <p class="hint">Triangle = leader. Drag a numbered follower or edit its position below.</p>
-          <details id="swPositions"><summary>Edit positions</summary>
+          <p class="hint">Triangle = leader. Drag a numbered follower to move its slot.</p>
+          <details id="swPositions" hidden><summary>Edit positions</summary>
             <button id="fmCapture" class="sm">Use current positions</button>
             <table id="fmTable" class="fmtable"></table>
           </details>

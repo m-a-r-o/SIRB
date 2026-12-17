@@ -365,7 +365,7 @@ function needsReview() {
   if ([...$('behParams').querySelectorAll('input[type=number]')].some(i=>!i.validity.valid || i.value===''))
     return 'Review the numbers under Advanced settings.';
   if ([...$('fmTable').querySelectorAll('input')].some(i=>i.value==='' || !i.validity.valid))
-    return 'Review the values in Edit positions.';
+    return 'Review the follower positions in the preview.';
   return '';
 }
 function showEditor() {

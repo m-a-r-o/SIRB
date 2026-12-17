@@ -69,6 +69,7 @@ class Server:
             "groups": self.core.groups,
             "links": self.core.link_health(),
             "layers_version": self.tasks.version,
+            "fences_enabled": self.tasks.fences_enabled,
             "progress": prog,
             "uploads": {L.id: self.tasks.upload_status(L.id) for L in self.tasks.layers.values() if L.id in self.tasks.uploads},
             "sim": self.sim.status() if self.sim else None,
@@ -201,6 +202,8 @@ class Server:
         if op == "set_visible":
             t.set_visible(r["layer_id"], bool(r["visible"]))
             return {}
+        if op == "set_fences":
+            return await t.set_fences(bool(r["on"]))
         if op == "upload":
             only = r.get("only")
             return await t.upload(r["layer_id"], r.get("fences", True), [int(x) for x in only] if only else None)

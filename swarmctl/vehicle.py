@@ -1,6 +1,7 @@
 """Per-drone state, as the ground station knows it."""
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -15,6 +16,11 @@ MODE_IDS = {v: k for k, v in MODES.items()}
 AUTO, GUIDED, LOITER, RTL, LAND, BRAKE, FOLLOW = 3, 4, 5, 6, 9, 17, 23
 HOLD_MODES = {LOITER, BRAKE}
 
+
+
+def estimate_cells(voltage: float) -> int:
+    """LiPo cell count from pack voltage, right for any pack above ~3.6 V/cell (HV up to 4.35 V)."""
+    return max(1, math.ceil(voltage / 4.35))
 
 @dataclass
 class LinkStat:
@@ -76,6 +82,7 @@ class Vehicle:
     groundspeed: float = 0.0
     battery_pct: int | None = None
     voltage: float | None = None
+    cells: int | None = None                          # LiPo cell count, estimated from the pack voltage
     gps_fix: int = 0
     prearm_ok: bool | None = None                      # ArduPilot pre-arm checks passing
     sats: int = 0
@@ -167,7 +174,8 @@ class Vehicle:
             "profile": self.profile, "mode": self.mode_name, "armed": self.armed,
             "lat": self.lat, "lon": self.lon, "amsl": round(self.amsl, 1) if self.pos_time else None, "alt": round(self.alt, 1), "heading": round(self.heading),
             "groundspeed": round(self.groundspeed, 1), "battery": self.battery_pct,
-            "voltage": round(self.voltage, 2) if self.voltage else None, "gps_fix": self.gps_fix, "prearm_ok": self.prearm_ok, "sats": self.sats,
+            "voltage": round(self.voltage, 2) if self.voltage else None,
+            "cells": self.cells, "cell_v": round(self.voltage / self.cells, 2) if self.voltage and self.cells else None, "gps_fix": self.gps_fix, "prearm_ok": self.prearm_ok, "sats": self.sats,
             "flight_state": self.flight_state,
             "armed_known": self.connected and bool(self.last_heartbeat) and now - self.last_heartbeat <= 4,
             "accuracy_m": self.accuracy_m if self.connected and self.raw_position and now - self.gps_time <= 5 else None,

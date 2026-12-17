@@ -272,9 +272,14 @@ function problemsOf(v) {
   if (v.flight_state==='State unknown') p.push('State unknown');
   if (v.connected && v.prearm_ok === false && !v.armed) p.push('pre-arm failing');
   if (v.connected && v.position_problem) p.push(v.position_problem);
-  if (v.battery != null && v.battery < 30) p.push('battery low');
+  if (battLow(v)) p.push('battery low');
   return p;
 }
+// Battery is shown per cell (LiPo). Under 3.5 V a cell is low. Falls back to % with no voltage.
+const CELL_LOW = 3.5;
+const battLow = v => v.cell_v != null ? v.cell_v < CELL_LOW : v.battery != null && v.battery < 30;
+const cellTxt = v => v.cell_v != null ? v.cell_v.toFixed(2) + ' V/cell' : v.battery != null ? v.battery + '%' : '?';
+const cellPct = v => v.cell_v != null ? Math.max(0, Math.min(100, (v.cell_v - 3.3) / 0.9 * 100)) : Math.max(0, Math.min(100, +v.battery || 0));
 const isFlying = v => ['Flying','Taking off','Landing'].includes(v.flight_state);
 const onGround = v => ['Grounded','Armed'].includes(v.flight_state);
 S.fleetFilter = 'all'; S.fleetQuery = ''; S.fleetGroup = '';
@@ -290,13 +295,13 @@ function renderFleetSummary() {
   const vs = S.vehicles, n = vs.length;
   const linked = vs.filter(v => v.connected).length, fly = vs.filter(isFlying).length;
   const prob = vs.filter(v => problemsOf(v).length).length, paused = vs.filter(v => v.paused).length;
-  const bats = vs.map(v => v.battery).filter(b => b != null);
-  const avg = bats.length ? Math.round(bats.reduce((a, b) => a + b, 0) / bats.length) : null;
+  const bats = vs.map(v => v.cell_v).filter(b => b != null);
+  const avg = bats.length ? (bats.reduce((a, b) => a + b, 0) / bats.length).toFixed(2) : null;
   const low = bats.length ? Math.min(...bats) : null;
   const html = !n ? '' : `<b>${n}</b> drone${n === 1 ? '' : 's'} · <b>${linked}</b> linked · <b>${fly}</b> flying`
     + (paused ? ` · <b>${paused}</b> paused` : '')
     + ` · <span class="${prob ? 'bad' : ''}"><b>${prob}</b> problem${prob === 1 ? '' : 's'}</span>`
-    + (avg != null ? ` · battery avg <b>${avg}%</b>, lowest <b class="${low < 30 ? 'bad' : ''}">${low}%</b>` : '');
+    + (avg != null ? ` · cells avg <b>${avg} V</b>, lowest <b class="${low < CELL_LOW ? 'bad' : ''}">${low.toFixed(2)} V</b>` : '');
   if ($('fleetSum')._html !== html) { $('fleetSum').innerHTML = html; $('fleetSum')._html = html; }
   const counts = { all: n, problems: prob, flying: fly, paused, ground: vs.filter(onGround).length };
   document.querySelectorAll('#fleetFilter button').forEach(b => {
@@ -325,7 +330,7 @@ document.querySelectorAll('#fleetFilter button').forEach(b => b.onclick = () => 
 $('fleetGroup').onchange = () => { S.fleetGroup = $('fleetGroup').value; renderFleet(); };
 function rank(v) {
   if (!v.connected || v.excluded) return 0;
-  if (v.battery != null && v.battery < 30) return 1;
+  if (battLow(v)) return 1;
   if (v.paused) return 2;
   return 3;
 }
@@ -340,14 +345,13 @@ function linkChips(v) {
   }).join('');
 }
 function rowHtml(v) {
-  const bat = v.battery == null ? '?' : v.battery;
   const problems = problemsOf(v).filter(p => !['battery low','pre-arm failing','State unknown'].includes(p));
   return `<input type="checkbox" data-sel="${v.sysid}" ${S.selected.has(v.sysid) ? 'checked' : ''} aria-label="Select ${esc(v.name)}">
     <span class="dot" style="background:${color(v.sysid)}"></span>
     <span class="name">${esc(v.name)}${v.group ? ` <span class="muted">· ${esc(v.group)}</span>` : ''}</span>
     <span class="row"><span class="badge ${esc(v.mode)}">${esc(v.mode)}</span>${v.armed_known && v.armed ? '<span class="badge armed">ARMED</span>' : ''}</span>
     <div class="sub">
-      <span><span class="batt"><i class="${bat < 30 ? 'low' : ''}" style="width:${Math.max(0, Math.min(100, +bat || 0))}%"></i></span> <b>${bat}%</b></span>
+      <span data-tip="Battery|Per-cell voltage${v.cells ? ' (' + v.cells + 'S pack, ' + v.voltage + ' V)' : ''}. Under ${CELL_LOW} V is low."><span class="batt"><i class="${battLow(v) ? 'low' : ''}" style="width:${cellPct(v)}%"></i></span> <b>${cellTxt(v)}</b></span>
       <span>alt <b>${v.alt}</b> m</span><span>sats <b>${v.sats===255?'–':v.sats}</b></span><span>${positionLabel(v)}</span>
       <b>${esc(v.flight_state)}</b>
       ${v.armed_known && !v.armed ? '<span>Disarmed</span>' : ''}
@@ -451,13 +455,13 @@ function renderDetail(full) {
   const why = canMove(v);
   const info = `<div id="dgrid"><div class="hud">
       <div><b>${v.alt}</b><span>alt m</span></div><div><b>${v.groundspeed}</b><span>speed m/s</span></div>
-      <div class="${v.battery != null && v.battery < 30 ? 'low' : ''}"><b>${v.battery ?? '–'}<small>%</small></b><span>battery</span></div>
+      <div class="${battLow(v) ? 'low' : ''}"><b>${v.cell_v != null ? v.cell_v.toFixed(2) : '–'}</b><span>V / cell</span></div>
       <div><b>${dHome == null ? '–' : Math.round(dHome)}</b><span>from home m</span></div>
       <div class="${v.gps_fix < 3 ? 'low' : ''}"><b>${v.sats}</b><span>${v.gps_fix >= 3 ? 'GPS sats' : 'no GPS fix'}</span></div></div>
     <p class="hint movehint">${why ? `Drag to move: not now (${esc(why)})` : '<b>Drag the drone on the map</b> to move it, or use Move…'}</p>
     <div class="grid">
       <span>System ID</span><span>${v.sysid}</span><span>Mode</span><span>${esc(v.mode)}${v.paused_from ? ` (paused from ${esc(v.paused_from)})` : ''}</span>
-      <span>Battery</span><span>${v.battery ?? '?'}% · ${v.voltage ?? '?'} V</span><span>GPS</span><span>fix ${v.gps_fix}, ${v.sats} sats</span>
+      <span>Battery</span><span>${v.cell_v != null ? v.cell_v.toFixed(2) + ' V/cell · ' : ''}${v.voltage ?? '?'} V${v.cells ? ' (' + v.cells + 'S, estimated)' : ''}</span><span>GPS</span><span>fix ${v.gps_fix}, ${v.sats} sats</span>
       <span>Speed</span><span>${v.groundspeed} m/s</span><span>Mission item</span><span>${v.mission_seq}${v.mission_total ? ' / ' + v.mission_total : ''}</span>
       <span>Last message</span><span>${esc(v.text)}</span></div></div>`;
   if (!full && $('dgrid')) { $('dgrid').outerHTML = info; return; }
@@ -637,6 +641,20 @@ $('confirmDlg').addEventListener('close', () => { const n = confirmNo; confirmNo
 
 /* ------------------------------------------------------------------ snapshot */
 let tick = 0;
+function syncFenceSwitch(on) {
+  S.fencesOn = on;
+  if (!$('useFences')._busy) $('useFences').checked = on;
+  $('fencesOffNote').hidden = on;
+}
+$('useFences').onchange = () => {
+  const box = $('useFences'), on = box.checked;
+  const apply = async () => { box._busy = true; box.disabled = true;
+    try { await call('set_fences', { on }); } finally { box._busy = false; box.disabled = false; } };
+  if (on) return apply();
+  box.checked = true;
+  confirmBox('Turn geofences off? Fences on linked drones are switched off now, and new missions are written without one. Drones can then be moved anywhere, including outside their plan areas.',
+    () => { box.checked = false; return apply(); }, 'Turn off');
+};
 function onSnapshot(m) {
   S.online=true;
   S.sim=m.sim;
@@ -647,6 +665,7 @@ function onSnapshot(m) {
   S.progress = m.progress;
   S.uploads = m.uploads || {};
   S.links = m.links;
+  syncFenceSwitch(m.fences_enabled !== false);
   renderHealth(m.links);
   renderFleet();
   renderScope();
@@ -1378,7 +1397,9 @@ function launchConfirmText(L_) {
     : lo.takeoff === 'distance' ? `, each once the previous one is ${lo.clear_m} m clear` : `, ${lo.gap_s} s apart`;
   const land = lo.landing === 'queue' ? ' They land one at a time, in arrival order.'
     : lo.landing === 'battery' ? ' They land one at a time, lowest battery first.' : ' Each lands as soon as it finishes.';
-  return `Launch '${L_.name}': ${who}${how} and fly ${n === 1 ? 'its mission' : 'their missions'}.${n > 1 ? land : ''} The area must be clear.`;
+  const air = L_.drones.filter(id => S.byId[id] && S.byId[id].flight_state === 'Flying');
+  const inAir = air.length ? ` ${air.map(id=>'#'+id).join(', ')} ${air.length===1?'is':'are'} already flying: ${air.length===1?'it switches':'they switch'} to AUTO and start${air.length===1?'s':''} from item 1 where ${air.length===1?'it is':'they are'}.` : '';
+  return `Launch '${L_.name}': ${who}${how} and fly ${n === 1 ? 'its mission' : 'their missions'}.${n > 1 ? land : ''}${inAir} The area must be clear.`;
 }
 const UP_TXT = { queued: 'waiting', mission: 'sending mission', readback: 'checking', fence: 'sending fence',
                  params: 'setting parameters', verified: '✓ verified', failed: '✗ failed' };
@@ -1438,7 +1459,7 @@ $('layers').addEventListener('click', async (e) => {
   if (a === 'zoom') map.fitBounds(L.latLngBounds(L_.area).pad(.15));
   else if (a === 'vis') call('set_visible', { layer_id: L_.id, visible: !L_.visible });
   else if (a === 'delete') confirmBox(`Delete plan '${L_.name}'?`, () => call('delete_layer', { layer_id: L_.id }), 'Delete');
-  else if (a === 'upload') confirmBox('Write '+L_.name+' and fences to '+L_.drones.map(id=>'#'+id).join(', ')+'? This replaces the mission on each drone. Launch is separate.', async () => { b.disabled = true; b.textContent = 'Writing…'; await call('upload', { layer_id: L_.id, fences: true }); b.disabled=false; updateUploads(); },'Write mission');
+  else if (a === 'upload') confirmBox('Write '+L_.name+(S.fencesOn===false?' (no fences: geofences are off)':' and fences')+' to '+L_.drones.map(id=>'#'+id).join(', ')+'? This replaces the mission on each drone. Launch is separate. Drones in the air can be written to unless they are flying a mission in AUTO'+(S.fencesOn===false?'.':', and they must be inside the new fence.'), async () => { b.disabled = true; b.textContent = 'Writing…'; await call('upload', { layer_id: L_.id, fences: true }); b.disabled=false; updateUploads(); },'Write mission');
   else if (a === 'retry') { b.disabled = true; await call('upload', { layer_id: L_.id, fences: true, only: [+b.dataset.id] }); }
   else if (a === 'dropfail') {
     const u = uploadInfo(L_);

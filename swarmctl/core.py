@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 
 from .links import Link, SerialLink, TcpLink, UdpLink, mavlink
-from .vehicle import MODES, LinkStat, Vehicle
+from .vehicle import MODES, LinkStat, Vehicle, estimate_cells
 
 log = logging.getLogger("swarmctl")
 
@@ -392,6 +392,10 @@ class Core:
                 del v.trail[:-400]
         elif t == "SYS_STATUS":
             v.voltage = m.voltage_battery / 1000.0 if m.voltage_battery != 65535 else None
+            # ArduPilot doesn't report the cell count. Estimate it once (assumes at least ~3.6 V/cell
+            # when first seen) and only re-estimate if the per-cell figure becomes impossible (> 4.45 V).
+            if v.voltage and v.voltage > 2.5 and (not v.cells or v.voltage / v.cells > 4.45):
+                v.cells = estimate_cells(v.voltage)
             v.battery_pct = m.battery_remaining if m.battery_remaining >= 0 else None
             PREARM = 0x10000000   # MAV_SYS_STATUS_PREARM_CHECK
             v.prearm_time = time.monotonic()

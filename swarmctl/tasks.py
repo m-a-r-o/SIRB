@@ -79,6 +79,7 @@ class TaskEngine:
         self.transit_base, self.transit_step, self.transit_levels = transit_base, transit_step, transit_levels
         self.layers: dict[str, P.Layer] = {}
         self.uploaded_fences: dict[int, dict] = {}     # sysid -> fence last uploaded to it
+        self.fences_enabled = True                     # operator switch: geofences on the drones
         self.version = 0
         for d in core._load_json("plans.json", []):
             try:
@@ -218,8 +219,36 @@ class TaskEngine:
                     new.warnings.append(f"Area overlaps '{L.name}' at a similar altitude")
 
     def fence_of(self, sysid: int) -> dict | None:
-        """The fence swarmctl last uploaded to this drone ({"inclusion": [...], "exclusions": [...]}), if any."""
-        return self.uploaded_fences.get(sysid)
+        """The fence swarmctl last uploaded to this drone ({"inclusion": [...], "exclusions": [...]}), if any.
+        None while fences are switched off: nothing is enforced then."""
+        return self.uploaded_fences.get(sysid) if self.fences_enabled else None
+
+    async def set_fences(self, on: bool) -> dict:
+        """Operator switch. Off: FENCE_ENABLE=0 on every linked drone now, and later writes send no fence.
+        On: later writes send fences again; drones keeping an uploaded fence get it re-enabled now,
+        unless they are outside it (that would trigger the breach action at once)."""
+        from .flight import _outside_fence
+        self.fences_enabled = bool(on)
+        res = {}
+        for s, v in list(self.core.vehicles.items()):
+            if not v.connected:
+                continue
+            if not on:
+                res[s] = "off" if await self.core.param_set(s, "FENCE_ENABLE", 0) else "no reply: check FENCE_ENABLE"
+                continue
+            fence = self.uploaded_fences.get(s)
+            if not fence:
+                continue
+            if v.airborne and (v.position_problem() or _outside_fence(fence, v.lat, v.lon)):
+                res[s] = "left off: outside its fence (enabled at the next write)"
+            else:
+                res[s] = "on" if await self.core.param_set(s, "FENCE_ENABLE", 1) else "no reply: check FENCE_ENABLE"
+        bad = {s: r for s, r in res.items() if r not in ("on", "off")}
+        self.core.event("warn" if not on or bad else "info",
+                        "Geofences " + ("ON" if on else "OFF: drones are not kept inside their plan areas") +
+                        "".join(f"; drone {s}: {r}" for s, r in bad.items()))
+        self._changed()
+        return {"on": self.fences_enabled, "result": res}
 
     def delete(self, layer_id: str):
         L = self.layers.get(layer_id)
@@ -244,12 +273,30 @@ class TaskEngine:
     def upload_status(self, layer_id: str) -> dict:
         return {str(s): dict(st) for s, st in self.uploads.get(layer_id, {}).items()}
 
+    def airborne_write_problem(self, L, v, fences: bool = True) -> str:
+        """Why a mission can't be written to this flying drone right now ('' = it can)."""
+        from .flight import _outside_fence
+        if v.mode == AUTO:
+            return "flying a mission in AUTO: Pause it or switch to LOITER, then write"
+        other = self.layers.get(v.task) if v.task and v.task != L.id else None
+        if other and other.status == "running" and not v.excluded:
+            return f"still in running plan '{other.name}': stop it first"
+        if reason := v.position_problem():
+            return reason
+        if not v.home:
+            return "no home position from the drone yet"
+        fence = L.fences.get(v.sysid) if fences else None
+        if fence and _outside_fence(fence, v.lat, v.lon):
+            return "outside this plan's fence: fly it inside first (the fence would trigger RTL)"
+        return ""
+
     async def upload(self, layer_id: str, fences: bool = True, only: list[int] | None = None) -> dict:
         """Upload, read back and compare each drone's mission (and fence). Each drone reports its own
         step as it goes (see upload_status). `only` re-sends just those drones, keeping the others' results."""
         L = self.layers[layer_id]
         if L.status == "running":
             raise ValueError("Plan is already flying")
+        fences = fences and self.fences_enabled
         todo = [s for s in L.drones if only is None or s in set(only)]
         if not todo:
             raise ValueError("None of those drones are in this plan")
@@ -267,20 +314,29 @@ class TaskEngine:
             v = self.core.vehicles.get(s)
             if v is None or not v.connected:
                 return s, "no link to the drone"
-            if v.airborne:
-                return s, "drone is in the air"
+            in_air = v.airborne
+            if in_air:
+                # Writing in the air, like Mission Planner's Write. It must not change what the drone is
+                # flying right now, and a new fence must not put it in breach the moment it is enabled.
+                if reason := self.airborne_write_problem(L, v, fences):
+                    return s, reason
             async with self.core.fanout:
                 try:
-                    # The first packet after a link outage can precede the heartbeat and GPS.
-                    for _ in range(30):
-                        if not v.connected or (not v.position_problem() and v.grounded):
-                            break
-                        await asyncio.sleep(0.1)
-                    if self.core.vehicles.get(s) is not v or not v.grounded:
-                        return s, "vehicle changed or ground state unconfirmed"
-                    if reason := v.position_problem():
-                        return s, reason
-                    home = v.home or (v.lat, v.lon)
+                    if in_air:
+                        if not v.airborne:
+                            return s, "flight state changed. Write again"
+                        home = v.home
+                    else:
+                        # The first packet after a link outage can precede the heartbeat and GPS.
+                        for _ in range(30):
+                            if not v.connected or (not v.position_problem() and v.grounded):
+                                break
+                            await asyncio.sleep(0.1)
+                        if self.core.vehicles.get(s) is not v or not v.grounded:
+                            return s, "vehicle changed or ground state unconfirmed"
+                        if reason := v.position_problem():
+                            return s, reason
+                        home = v.home or (v.lat, v.lon)
                     items = mission_tuples(L.missions[s], home)
                     step(s, "mission", 0, len(items))
                     await self.core.upload_mission(s, items, 0, progress=lambda n, of: step(s, "mission", n, of))
@@ -297,6 +353,11 @@ class TaskEngine:
                         for k, val in FENCE_PARAMS.items():
                             if not await self.core.param_set(s, k, val):
                                 return s, f"could not set {k}"
+                    elif not fences:
+                        # fences switched off: make sure an older fence on the drone isn't still enforced
+                        step(s, "params")
+                        if not await self.core.param_set(s, "FENCE_ENABLE", 0):
+                            return s, "could not set FENCE_ENABLE"
                     step(s, "params")
                     await self.core.param_set(s, "RTL_ALT", self.transit_alt(s) * 100)
                     v.prearm_ok = None     # stale until the drone re-checks with the new fence
@@ -358,8 +419,8 @@ class TaskEngine:
             raise ValueError("Write and verify the mission first")
         for s in L.drones:
             v = self.core.vehicles.get(s)
-            if not v or v.launch_problem():
-                problem = v.launch_problem() if v else "Missing drone"
+            problem = self.start_problem(v) if v else "Missing drone"
+            if problem:
                 raise ValueError(f"Drone {s} - {problem}")
         o = dict(L.launch or P.launch_options(None))
         if stagger_s is not None:                 # explicit gap (tests, scripts)
@@ -383,6 +444,24 @@ class TaskEngine:
         self.core.event("info", f"Launching '{L.name}': {len(order)} drone(s) {how}, {land}" if len(order) > 1
                         else f"Launching '{L.name}'")
         return {"ok": True}
+
+    @staticmethod
+    def start_problem(v) -> str:
+        """Ground drones take off; drones already flying start the mission where they are."""
+        if v.flight_state == "Flying":
+            return v.position_problem() or ("flying a mission in AUTO" if v.mode == AUTO else "")
+        return v.launch_problem()
+
+    async def _start_in_air(self, s: int, v):
+        """Like Mission Planner: from item 1, switch to AUTO and start. No arming, no take-off wait."""
+        if not await self.core.set_current(s, 1):
+            raise RuntimeError("drone did not accept mission item 1")
+        if not await self.core.set_mode(s, AUTO):
+            raise RuntimeError("could not enter AUTO")
+        if await self.core.command(s, 300, 0, 0) != 0:      # MAV_CMD_MISSION_START
+            raise RuntimeError("mission start refused")
+        v.took_off = True
+        v.task_state = "executing"
 
     async def _wait_clear(self, s: int, prev: int, clear_m: float):
         """Distance-based take-off: wait until the previous drone has flown clear_m from this drone's
@@ -408,6 +487,11 @@ class TaskEngine:
             while v.paused:                       # paused before take-off: stay on the ground
                 await asyncio.sleep(0.5)
             if v.excluded:
+                return
+            if v.flight_state == "Flying":
+                if problem := self.start_problem(v):
+                    raise RuntimeError(problem)
+                await self._start_in_air(s, v)
                 return
             # enabling the fence makes ArduPilot re-check its position estimate: wait for pre-arm
             for n in range(180):
