@@ -273,6 +273,7 @@ function problemsOf(v) {
   if (v.connected && v.prearm_ok === false && !v.armed) p.push('pre-arm failing');
   if (v.connected && v.position_problem) p.push(v.position_problem);
   if (battLow(v)) p.push('battery low');
+  if (v.failsafes && v.failsafes.bad) p.push('unsafe failsafe settings');
   return p;
 }
 // Battery is shown per cell (LiPo). Under 3.5 V a cell is low. Falls back to % with no voltage.
@@ -345,7 +346,7 @@ function linkChips(v) {
   }).join('');
 }
 function rowHtml(v) {
-  const problems = problemsOf(v).filter(p => !['battery low','pre-arm failing','State unknown'].includes(p));
+  const problems = problemsOf(v).filter(p => !['battery low','pre-arm failing','State unknown','unsafe failsafe settings'].includes(p));
   return `<input type="checkbox" data-sel="${v.sysid}" ${S.selected.has(v.sysid) ? 'checked' : ''} aria-label="Select ${esc(v.name)}">
     <span class="dot" style="background:${color(v.sysid)}"></span>
     <span class="name">${esc(v.name)}${v.group ? ` <span class="muted">· ${esc(v.group)}</span>` : ''}</span>
@@ -357,6 +358,7 @@ function rowHtml(v) {
       ${v.armed_known && !v.armed ? '<span>Disarmed</span>' : ''}
       ${v.accuracy_m ? '<span>GPS accuracy '+v.accuracy_m.toFixed(1)+' m</span>' : ''}
       ${linkChips(v)}
+      ${(fs => fs ? `<span class="fsChip fs-${fs.cls}" data-tip="Failsafes|Open the drone (click its name) to see each setting.">${esc(fs.txt)}</span>` : '')(failsafeState(v))}
       <button type="button" data-messages="${v.sysid}" class="messageLink ${v.prearm_ok===false&&!v.armed?'warn':''}">${v.connected && v.prearm_ok===false && !v.armed?'Pre-arm failing':'Messages'}</button>
       ${v.task_state ? `<span>task <b>${esc(v.task_state.replace('_', ' '))}</b></span>` : ''}
       ${v.paused ? '<span class="pausedtxt">PAUSED</span>' : ''}
@@ -446,6 +448,30 @@ function focusDrone(id, pan) {
   renderDetail(true);
   renderFleet();
 }
+// Failsafe settings check (swarmctl/failsafes.py): read from the drone, never changed by swarmctl.
+function failsafeState(v) {
+  const f = v.failsafes;
+  if (!f || !f.items) return f && f.reading ? { cls: '', txt: 'Failsafes: reading…' } : null;
+  if (f.bad) return { cls: 'bad', txt: 'Failsafes: ' + f.bad + ' unsafe' };
+  if (f.check) return { cls: 'check', txt: 'Failsafes: ' + f.check + ' to check' };
+  return { cls: 'ok', txt: 'Failsafes OK' };
+}
+function failsafeHtml(v) {
+  const f = v.failsafes;
+  const rows = f && f.items ? f.items.map(i => `<li class="fs-${i.level}"><b>${i.level === 'ok' ? '✓' : i.level === 'bad' ? '✗' : '!'}</b>
+      <span>${esc(i.text)}</span><code>${esc(i.param)} = ${i.value == null ? '?' : esc(String(+i.value.toFixed(2)))}</code></li>`).join('')
+    : `<li class="muted">${f && f.reading ? 'Reading from the drone…' : 'Not read yet.'}</li>`;
+  const when = f && f.time ? ' · read ' + new Date(f.time * 1000).toLocaleTimeString() : '';
+  return `<div class="failsafes"><div class="row"><strong>Failsafe settings</strong><span class="muted">${when}</span>
+      <button class="sm" data-failsafes="${v.sysid}" ${f && f.reading ? 'disabled' : ''} data-tip="Recheck|Reads the failsafe parameters from the drone again. swarmctl never changes them: set them in Mission Planner.">Recheck</button></div>
+    <ul>${rows}</ul></div>`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-failsafes]');
+  if (!b) return;
+  b.disabled = true; b.textContent = 'Reading…';
+  try { await call('check_failsafes', { sysid: +b.dataset.failsafes }); } finally { renderDetail(false); }
+});
 function renderDetail(full) {
   const d = $('detail');
   const v = S.byId[S.focus];
@@ -463,7 +489,7 @@ function renderDetail(full) {
       <span>System ID</span><span>${v.sysid}</span><span>Mode</span><span>${esc(v.mode)}${v.paused_from ? ` (paused from ${esc(v.paused_from)})` : ''}</span>
       <span>Battery</span><span>${v.cell_v != null ? v.cell_v.toFixed(2) + ' V/cell · ' : ''}${v.voltage ?? '?'} V${v.cells ? ' (' + v.cells + 'S, estimated)' : ''}</span><span>GPS</span><span>fix ${v.gps_fix}, ${v.sats} sats</span>
       <span>Speed</span><span>${v.groundspeed} m/s</span><span>Mission item</span><span>${v.mission_seq}${v.mission_total ? ' / ' + v.mission_total : ''}</span>
-      <span>Last message</span><span>${esc(v.text)}</span></div></div>`;
+      <span>Last message</span><span>${esc(v.text)}</span></div>${failsafeHtml(v)}</div>`;
   if (!full && $('dgrid')) { $('dgrid').outerHTML = info; return; }
   d.innerHTML = `<div class="row" style="justify-content:space-between"><h2><span class="dot" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${color(v.sysid)}"></span> ${esc(v.name)}</h2>
       <button class="sm" id="dClose">Close</button></div>${info}

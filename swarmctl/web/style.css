@@ -382,3 +382,15 @@ details.psec[data-sec="running"] > summary { color: var(--accent); }
 
 .fenceSwitch { display:flex; align-items:center; gap:6px; padding:8px 12px 2px; font-size:13px }
 #fencesOffNote { margin:2px 12px 6px; color:var(--pause-bg) }
+
+/* failsafe settings check */
+.failsafes { margin-top:10px; border-top:1px solid var(--line); padding-top:8px }
+.failsafes .row { gap:8px; align-items:center }
+.failsafes .row button { margin-left:auto }
+.failsafes ul { list-style:none; margin:6px 0 0; padding:0; font-size:12px }
+.failsafes li { display:grid; grid-template-columns:14px 1fr; gap:2px 6px; padding:3px 0 }
+.failsafes li code { grid-column:2; color:var(--muted); font-size:11px }
+.fs-ok > b, .fsChip.fs-ok { color:var(--ok) }
+.fs-check > b, .fsChip.fs-check { color:var(--pause-bg) }
+.fs-bad > b, .fs-bad > span, .fsChip.fs-bad { color:var(--danger) }
+.fsChip { font-size:12px }

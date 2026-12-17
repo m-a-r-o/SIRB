@@ -202,6 +202,9 @@ class Server:
         if op == "set_visible":
             t.set_visible(r["layer_id"], bool(r["visible"]))
             return {}
+        if op == "check_failsafes":
+            from . import failsafes
+            return await failsafes.read(c, c.vehicles[int(r["sysid"])])
         if op == "set_fences":
             return await t.set_fences(bool(r["on"]))
         if op == "upload":

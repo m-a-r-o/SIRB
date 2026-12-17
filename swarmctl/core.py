@@ -494,6 +494,10 @@ class Core:
             self.send(v.sysid, self._cmd_msg(v.sysid, mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, (msgid, -1)))
         await self.command(v.sysid, mavlink.MAV_CMD_REQUEST_MESSAGE, 242, retries=2)
         self.event("info", "Telemetry configured", v.sysid)
+        if not v.failsafes or not v.failsafes.get("items"):
+            from . import failsafes
+            await asyncio.sleep(1.5)            # let a first SYS_STATUS set the cell count
+            await failsafes.read(self, v)
 
     # ------------------------------------------------------------------ commands
     @staticmethod

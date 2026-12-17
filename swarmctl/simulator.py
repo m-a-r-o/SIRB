@@ -93,7 +93,10 @@ class FakeCopter:
         self.fence_was_breached = False         # ArduPilot acts only on a NEW breach
         self.recovery_until = 0.0               # manual-recovery window after a mode change
         self.params = {"RTL_ALT": 1500.0, "FENCE_ENABLE": 0.0, "BATT_LOW_PCT": 20.0, "WPNAV_SPEED": 1000.0, "LOIT_SPEED": 1250.0,
-                       "SYSID_THISMAV": float(sysid)}
+                       "SYSID_THISMAV": float(sysid),
+                       # ArduCopter-like failsafe settings (see failsafes.py)
+                       "FS_THR_ENABLE": 1.0, "FS_GCS_ENABLE": 1.0, "BATT_FS_LOW_ACT": 2.0, "BATT_FS_CRT_ACT": 1.0,
+                       "BATT_LOW_VOLT": 10.5, "BATT_CRT_VOLT": 9.9, "BATT_LOW_MAH": 0.0, "BATT_CRT_MAH": 0.0, "THR_DZ": 100.0}
         self.intervals = {0: 1.0, 245: 0.5, 33: 0.25, 1: 1.0, 24: 1.0, 74: 1.0, 42: 1.0}
         self.last_sent = {}
         self.upload = None                      # (mission_type, count, items, link)
