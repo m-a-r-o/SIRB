@@ -59,10 +59,15 @@ class Vehicle:
     lon: float | None = None
     alt: float = 0.0                                   # m above home
     heading: float = 0.0
+    heading_valid: bool = False
+    gps_track: float | None = None
     vx: float = 0.0                                    # m/s north
     vy: float = 0.0                                    # m/s east
     vz: float = 0.0                                    # m/s down
     pos_time: float = 0.0                              # monotonic time the position arrived
+    raw_position: tuple[float, float] | None = None
+    gps_time: float = 0.0
+    last_stream_request: float = 0.0
     amsl: float = 0.0                                  # m above sea level
     groundspeed: float = 0.0
     battery_pct: int | None = None
@@ -105,6 +110,20 @@ class Vehicle:
     def mode_name(self) -> str:
         return MODES.get(self.mode, str(self.mode)) if self.mode is not None else "?"
 
+    def position_problem(self):
+        now = time.monotonic()
+        if not self.connected or not self.last_heartbeat or now - self.last_heartbeat > 4:
+            return "Waiting for heartbeat"
+        if not self.gps_time or now - self.gps_time > 5:
+            return "Waiting for GPS updates"
+        if self.gps_fix < 3:
+            return "Waiting for 3D GPS fix"
+        if self.lat is None or self.lon is None or not self.pos_time:
+            return "Waiting for autopilot position"
+        if now - self.pos_time > 3:
+            return "Autopilot position stale"
+        return ""
+
     def to_dict(self) -> dict:
         now = time.monotonic()
         return {
@@ -113,6 +132,11 @@ class Vehicle:
             "lat": self.lat, "lon": self.lon, "alt": round(self.alt, 1), "heading": round(self.heading),
             "groundspeed": round(self.groundspeed, 1), "battery": self.battery_pct,
             "voltage": round(self.voltage, 2) if self.voltage else None, "gps_fix": self.gps_fix, "prearm_ok": self.prearm_ok, "sats": self.sats,
+            "position_problem": self.position_problem(),
+            "heading_valid": self.heading_valid and self.connected and bool(self.pos_time) and now - self.pos_time <= 3,
+            "gps_track": self.gps_track if self.connected and now - self.gps_time <= 2 else None,
+            "position_age": round(now - self.pos_time, 1) if self.pos_time else None,
+            "raw_position": self.raw_position if self.connected and now - self.gps_time <= 5 else None,
             "home": self.home, "mission_seq": self.mission_seq, "mission_total": self.mission_total,
             "connected": self.connected, "age": round(now - self.last_heard, 1) if self.last_heard else None,
             "links": {k: {"age": round(now - s.last_heard, 1), "loss": round(s.recent_loss(), 1),

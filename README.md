@@ -55,7 +55,7 @@ Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim
    * Take-off: **Wait until clear** (default: each drone takes off once the one before is a set distance from its launch spot), **Fixed gap** (one every N seconds) or **Waves** (N together, then a pause).
    * Landing: **One at a time** (default: drones hold at their transit height and land in arrival order), **Lowest battery first** (same queue, emptiest first) or **As they finish**. A drone held in the queue lands on its own after a timeout if the laptop link is lost.
 
-The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. The preview is only a look; nothing is stored until **Save plan**, which plans it again on the server, checks separation, and adds it to **Plans**. Then **Upload**: each drone's row on the plan card shows its own step (sending mission 34/80, checking, sending fence, ✓ verified, or ✗ failed with the reason). A failed drone gets **Retry**, which re-sends only that drone; **Leave out failed** takes failed drones out of the plan so the rest can launch (their cells are not flown). Launch stays disabled until every drone is verified. Plans are grouped as *Running*, *Ready to launch*, *Saved* and *Completed*. On the map, a dotted line from each drone points to the waypoint it is flying to now.
+The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. Use **Save draft** for a local copy under **Plans** even without connected drones. After assigning drones with a home or current position, use **Save plan** for server planning and separation checks. Choose **Write mission** and confirm the recipients. Each drone's row on the plan card shows its own step (sending mission 34/80, checking, sending fence, ✓ verified, or ✗ failed with the reason). A failed drone gets **Retry**, which re-sends only that drone; **Leave out failed** takes failed drones out of the plan so the rest can launch (their cells are not flown). Launch stays disabled until every drone is verified. Plans are grouped as *Running*, *Ready to launch*, *Saved* and *Completed*. On the map, a dotted line from each drone points to the waypoint it is flying to now.
 
 Before saving, the separation check flies every planned path in time, using the take-off and landing order, and flags any two drones that come within 10 m sideways and 4 m vertically. It takes about 2 ms for 5 drones, 13 ms for 24 and 160 ms for 100.
 
@@ -158,19 +158,25 @@ On connect, swarmctl asks each drone for exactly the telemetry it needs (positio
 
 ## Flying a swarm by hand (Swarm tab)
 
-These are Mission Planner's swarm buttons, done more safely. They work on whatever **Command target** is set to. Confirmations list the exact drones, and an empty target is refused rather than widened to the fleet.
+Open **Swarm** and press **Esc** or **Continue to Swarm** to reveal the menu. **Getting started** reopens the introduction. **Try 3 simulated drones** at the bottom opens a separate, fixed square exercise with no flight links. The exercise supports a V and a line. The **Simulate** tab creates an editable simulated fleet in the main workspace.
 
-* **Take off:** GUIDED → arm → climb to the height you set, one drone a second. Each step is checked. Arming is retried for up to 20 s, because ArduPilot can report "pre-arm OK" a moment before its position estimate is ready. Drones that are paused, flying a plan, following in a formation or without GPS are skipped, and the reason is shown.
-* **Set mode / Disarm:** Disarm only touches drones on the ground (use Land or Kill for flying ones).
-* **Fly here…:** click the map. The group flies there in GUIDED and keeps its spacing. Fly here on a formation's leader is how you fly the formation from the laptop.
+**Fleet > Command station** shares its recipient list with **Command target** in the top bar. Click a row or marker to control one drone. Tick boxes to target checked drones or choose a saved group or the whole fleet. Check the names before confirming. Swarm keeps its own member list. [See the operator guide and simulation checks](docs/COMMAND-STATION.md).
+
+* **Take off** requests GUIDED, arm and climb after confirmation. Attempts start one second apart. Watch each altitude. A reported climb does not mean the requested height has been reached.
+* **Move** lets you pick a destination. **More commands** contains Fly here, Set mode, Resume and ground Disarm.
+* **Pause**, **RTL** and **Land** use the same recipients as the top bar. **Kill Motors** is a separate emergency force-disarm action.
 
 ### Formations (leader-follower)
 
-1. Take off (or fly the drones up yourself).
-2. Pick the **Behavior**, the **Leader** and the **Followers**.
-3. Set the slots: choose a **Shape** (V, line abreast, column, echelon, grid, circle) and spacing, drag the dots in the editor, type right/forward/up in metres, or **Use current positions** (Mission Planner's "Update Pos").
-4. **Start formation**. Fly the leader with its RC transmitter (LOITER), with a mission (AUTO), or with **Fly here**.
-5. **Stop** puts the followers in LOITER where they are. **Pause** and **Resume** work on formations like everything else.
+**Fast simulator waypoint routes** — Start three Fast drones in Simulate. In Swarm → Formation → Shape, choose **Add square** for a 30 m square or **Draw route** to click points in order. Drag markers to adjust, undo the last point or clear the route. **Close loop** adds one return leg to point 1. Finish with **Done drawing** or Esc. Choose a formation and review the route. The distance counts the drawn path, excluding travel to point 1.
+
+For this simulator exercise, use Fleet > Command station to take off the selected virtual group. Return to Formation, check and confirm. The Fast leader starts when the followers have formed up. Runs highlights the current point. After the last leg the group holds formation until you stop it. Routes use the ground-driven behavior with north-fixed offsets and the leader's current altitude. Use 2–100 points within 2 km of the simulated leader, at least 3 for a loop. Drafts last until reload or simulator shutdown. There is no SITL or hardware upload for this feature.
+
+1. **Drones** picks up the current command target. Choose participants and a leader. Changing leaders keeps the same members.
+2. **Shape** previews a preset or a custom layout. Drag the followers or expand **Edit positions**. Behavior settings are under **Advanced settings**.
+3. **Review** lists the exact roles. **Check formation** checks links, position, availability and planned spacing. Followers must already be airborne. Check sends no movement commands and does not verify routes.
+4. With a Fast simulation, use **Fleet > Command station** to confirm the recipients for simulated takeoff. Return to Formation, check again and use **Review and start**.
+5. **Runs** shows follower status and distance from the planned position. **Fly leader here…** targets just the current leader. **Stop formation** ends coordination without landing the drones. **End simulation** removes the simulated fleet.
 
 | | Formation (ground-driven) | Follow (onboard FOLLOW mode) |
 |---|---|---|

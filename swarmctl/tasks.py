@@ -128,7 +128,7 @@ class TaskEngine:
             v = self.core.vehicles.get(int(s))
             if v is None:
                 raise ValueError(f"Drone {s} is not connected")
-            home = v.home or ((v.lat, v.lon) if v.lat is not None else None)
+            home = v.home or ((v.lat, v.lon) if not v.position_problem() else None)
             if home is None:
                 raise ValueError(f"Drone {s} has no position yet")
             far = distance_m(home[0], home[1], centre[0], centre[1])
@@ -194,7 +194,14 @@ class TaskEngine:
                 continue
             for s, items in L.missions.items():
                 v = self.core.vehicles.get(s)
-                home = (v.home or (v.lat, v.lon)) if v else items[0].lat
+                home = v.home if v else None
+                if not home and v and not v.position_problem():
+                    home = (v.lat, v.lon)
+                if not home:
+                    home = next(((it.lat, it.lon) for it in reversed(items)
+                                 if it.command == P.NAV_LAND and (it.lat or it.lon)), None)
+                if not home:
+                    raise ValueError(f"Missing reference position for drone {s} in {L.name}")
                 paths[s] = P.path_of(items, home)
         new.warnings = [w for w in new.warnings if "come within" not in w and "overlap" not in w]
         speed = float(new.params.get("speed") or 5)
@@ -264,6 +271,15 @@ class TaskEngine:
                 return s, "drone is in the air"
             async with self.core.fanout:
                 try:
+                    # The first packet after a link outage can precede the heartbeat and GPS.
+                    for _ in range(30):
+                        if not v.connected or not v.position_problem():
+                            break
+                        await asyncio.sleep(0.1)
+                    if self.core.vehicles.get(s) is not v or v.airborne:
+                        return s, "vehicle changed or airborne"
+                    if reason := v.position_problem():
+                        return s, reason
                     home = v.home or (v.lat, v.lon)
                     items = mission_tuples(L.missions[s], home)
                     step(s, "mission", 0, len(items))
@@ -333,7 +349,12 @@ class TaskEngine:
     async def launch(self, layer_id: str, stagger_s: float | None = None) -> dict:
         L = self.layers[layer_id]
         if L.status != "uploaded":
-            raise ValueError("Upload and verify the plan first")
+            raise ValueError("Write and verify the mission first")
+        for s in L.drones:
+            v = self.core.vehicles.get(s)
+            if not v or v.position_problem() or v.airborne:
+                problem = (v.position_problem() or "Already airborne") if v else "Missing drone"
+                raise ValueError(f"Drone {s} - {problem}")
         o = dict(L.launch or P.launch_options(None))
         if stagger_s is not None:                 # explicit gap (tests, scripts)
             o.update(takeoff="gap", gap_s=float(stagger_s))
@@ -393,6 +414,8 @@ class TaskEngine:
                 raise RuntimeError("could not enter GUIDED")
             armed = False
             for _ in range(8):                     # real autopilots can refuse briefly (EKF settling)
+                if v.paused or v.excluded or v.position_problem():
+                    raise RuntimeError(v.position_problem() or "Launch interrupted")
                 if await self.core.arm(s):
                     armed = True
                     break
@@ -403,6 +426,8 @@ class TaskEngine:
                 raise RuntimeError("could not enter AUTO")
             v.took_off = False
             for attempt in range(2):
+                if v.paused or v.excluded or v.position_problem():
+                    raise RuntimeError(v.position_problem() or "Launch interrupted")
                 res = await self.core.command(s, 300, 0, 0)    # MAV_CMD_MISSION_START
                 if res != 0:
                     raise RuntimeError("mission start refused")

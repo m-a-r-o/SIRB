@@ -136,6 +136,7 @@ class BehaviorRun:
         self.offsets = offsets
         self.state = "starting"
         self.reason = ""
+        self.route = None
         self.started = time.monotonic()
         self.time = 0.0                       # behavior time: frozen while the whole run is paused
         self.dropped: dict[int, str] = {}
@@ -233,6 +234,7 @@ class BehaviorRun:
             fl.append({"sysid": s, "state": st, "reason": self.dropped.get(s, ""), "error_m": err,
                        "target": list(t) if t else None, "offset": list(self.offsets.get(s, (0, 0, 0)))})
         return {"id": self.id, "kind": self.behavior.name, "leader": self.leader_id, "state": self.state,
+                "route": self.route if self.state == "running" else None,
                 "reason": self.reason, "params": self.behavior.values(), "followers": fl,
                 "running_s": round(time.monotonic() - self.started)}
 
@@ -265,6 +267,12 @@ class BehaviorEngine:
             return [f"Unknown behavior {kind}"]
         c = self.core
         why = []
+        if len(followers) != len(set(followers)) or leader in followers:
+            return ["Each drone can have only one role in a formation."]
+        if cls.uses_offsets and (set(offsets) != set(followers) or any(
+                len(o) != 3 or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in o)
+                for o in offsets.values())):
+            return ["Each follower needs one position with three valid coordinates."]
         if cls.uses_leader:
             L = c.vehicles.get(leader) if leader is not None else None
             if L is None:
@@ -273,6 +281,10 @@ class BehaviorEngine:
                 why.append(f"Leader {L.name or L.sysid} has no link")
             elif L.lat is None or L.gps_fix < 3:
                 why.append("Leader has no GPS position")
+            elif self.run_of(leader):
+                why.append("Leader is already in another formation")
+            elif L.paused or L.mode in (RTL, LAND):
+                why.append("Leader is paused, returning or landing")
         if not followers:
             why.append("Pick at least one follower")
         for s in followers:
@@ -308,7 +320,7 @@ class BehaviorEngine:
     async def start(self, kind: str, params: dict, leader: int | None, followers: list[int],
                     offsets: dict[int, tuple]) -> dict:
         cls = BEHAVIORS[kind]
-        followers = [int(s) for s in followers if int(s) != leader]
+        followers = [int(s) for s in followers]
         offsets = {int(k): tuple(float(x) for x in v) for k, v in offsets.items()}
         problems = self.check(kind, leader, followers, offsets)
         if problems:
@@ -335,6 +347,8 @@ class BehaviorEngine:
         for s, ok in zip(followers, res):
             if not ok:
                 run.drop(s, f"would not enter {'GUIDED' if beh.follower_mode == GUIDED else 'FOLLOW'}")
+        if run.state != "starting":
+            return {"started": False, "problems": ["Formation stopped during setup."]}
         if not run.followers:
             await self._finish(run, "failed", "no follower accepted the mode change")
             return {"started": False, "problems": ["No follower accepted the mode change"]}

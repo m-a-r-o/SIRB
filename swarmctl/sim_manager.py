@@ -18,6 +18,7 @@ import platform
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -57,6 +58,26 @@ def _candidates(user_path: str | None, data_dir: Path) -> list[Path]:
             folder = docs / "Mission Planner/sitl"
             out += [folder / "ArduCopter.exe", folder / "ArduCopter.elf"]
     return out
+
+
+def _capture_sitl_log(pipe, path, limit=2 * 1024 * 1024):
+    """Drain child output even on disk errors. Keep one bounded console log per instance."""
+    with pipe:
+        stream = None
+        try:
+            stream = path.open("wb")
+            while chunk := pipe.read1(min(65536, limit)):
+                if stream.tell() + len(chunk) > limit:
+                    stream.seek(0)
+                    stream.truncate()
+                stream.write(chunk)
+                stream.flush()
+        except OSError:
+            while pipe.read1(65536):
+                pass
+        finally:
+            if stream:
+                stream.close()
 
 
 class SimManager:
@@ -203,8 +224,11 @@ class SimManager:
             cmd = [str(binary), "--model", "+", "--speedup", f"{speedup:g}", "--instance", str(sysid - 1),
                    "--home", f"{hlat},{hlon},100,0", "--defaults", f"{SITL_PARAMS},{extra}",
                    "--sysid", str(sysid), "--serial0", f"udpclient:127.0.0.1:{port}"]
-            log = open(wd / "sitl.log", "w")
-            self.procs.append(subprocess.Popen(cmd, cwd=wd, stdout=log, stderr=subprocess.STDOUT, creationflags=flags))
+            child = subprocess.Popen(cmd, cwd=wd, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, creationflags=flags)
+            self.procs.append(child)
+            threading.Thread(target=_capture_sitl_log, args=(child.stdout, wd / "sitl.log"),
+                             daemon=True).start()
 
     async def _assign_groups(self, run=None):
         """Once the drones show up, split them into the requested number of swarms."""
@@ -234,7 +258,9 @@ class SimManager:
         """Last error line from a SITL instance's log, if any."""
         log = self.core.data_dir / "sitl" / f"drone{sysid}" / "sitl.log"
         try:
-            lines = log.read_text(errors="replace").splitlines()
+            with log.open("rb") as f:
+                f.seek(max(0, f.seek(0, os.SEEK_END) - 32768))
+                lines = f.read().decode(errors="replace").splitlines()
         except Exception:
             return ""
         for line in reversed(lines):

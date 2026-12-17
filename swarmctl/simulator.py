@@ -171,8 +171,10 @@ class FakeCopter:
             health = pre if self.battery > self.params["BATT_LOW_PCT"] else 0
             return mavlink.MAVLink_sys_status_message(pre, pre, health, 500, volt, 1000, int(self.battery), 0, 0, 0, 0, 0, 0)
         if msgid == 24:
+            speed = int(math.hypot(*self.vel[:2]) * 100)
+            course = int(math.degrees(math.atan2(self.vel[1], self.vel[0])) * 100) % 36000
             return mavlink.MAVLink_gps_raw_int_message(int(time.time() * 1e6), 3, int(lat * 1e7), int(lon * 1e7),
-                                                       int((self.z + 580) * 1000), 80, 120, 0, 0, 14)
+                                                       int((self.z + 580) * 1000), 80, 120, speed, course if speed else 65535, 14)
         if msgid == 74:
             gs = math.hypot(self.vel[0], self.vel[1])
             return mavlink.MAVLink_vfr_hud_message(gs, gs, int(self.heading), 0, self.z, self.vel[2])
@@ -497,6 +499,8 @@ async def run(count, gcs_addrs, lat, lon, speedup, spacing=5.0, start_sysid=1, s
             for l in c.links:
                 await l.open()
             copters.append(c)
+        ctrl["copters"] = {c.sysid: c for c in copters}
+        routes = ctrl.setdefault("routes", {})
         dt_real = 0.05
         last = time.monotonic()
         while True:
@@ -504,10 +508,17 @@ async def run(count, gcs_addrs, lat, lon, speedup, spacing=5.0, start_sysid=1, s
             now = time.monotonic()
             dt = (now - last) * ctrl["speedup"]
             last = now
+            for key, route in list(routes.items()):
+                route.tick()
+                if route.status.get("finished"):
+                    del routes[key]
             for c in copters:
                 c.step(dt)
                 c.stream(now)
     finally:
+        ctrl.pop("copters", None)
+        for route in ctrl.pop("routes", {}).values():
+            route.stop()
         for c in copters:
             for l in c.links:
                 if l.transport:

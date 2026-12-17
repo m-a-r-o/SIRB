@@ -11,20 +11,22 @@
 <title>swarmctl</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="first-formation.css">
+<link rel="stylesheet" href="formation-editor.css">
 </head>
 <body>
 <header id="bar">
-  <div class="brand">swarmctl <span id="ver" class="ver"></span></div>
+  <span id="simBadge" hidden></span><div class="brand">swarmctl <span id="ver" class="ver"></span></div>
   <button id="btnConn" class="sm" data-tip="Connections|SiK radios, Wi-Fi bridges and other links. Connect all, plug-and-play radios, link health.">Connections…</button>
   <div class="spacer"></div>
-  <label class="scope" data-tip="Command target|Which drones the top-bar buttons and the Swarm tab act on. Confirmations list the exact drones.">Command target
+  <label class="scope" data-tip="Command target|Used by manual group controls and the top bar. A formation has its own participants.">Command target
     <select id="scope"></select>
   </label>
   <button id="btnPause" class="em pause" data-tip="Pause (Spacebar)|Every drone in the command target holds position in LOITER and scripts freeze. Resume puts each back where it was.">Pause</button>
   <button id="btnResume" class="em resume" hidden data-tip="Resume|Checks each paused drone (link, GPS, battery, still in LOITER) and puts the ready ones back in the mode they had.">Resume…</button>
   <button id="btnRtl" class="em rtl" data-tip="Return to launch|Each drone flies home at its own RTL altitude and lands on its own launch spot.">RTL</button>
   <button id="btnLand" class="em land" data-tip="Land|Each drone lands straight down where it is.">Land</button>
-  <button id="btnKill" class="em kill" data-tip="Kill motors|Force-disarms one drone. An airborne drone falls. Last resort only.">Kill…</button>
+  <button id="btnKill" class="em kill" data-tip="Kill Motors|Force-disarms one drone. An airborne drone falls. Last resort only.">Kill Motors</button>
   <button id="btnTheme" class="ghost sm" data-tip="Switch light / dark">Light</button>
   <button id="btnQuit" class="ghost sm" data-tip="Stop simulations and close swarmctl">Quit</button>
 </header>
@@ -50,12 +52,36 @@
     </div>
     <div id="vlist"></div>
     <p id="fleetNone" class="hint" style="padding:0 12px" hidden></p>
-    <div class="groupbox">
+    <details class="groupsFold"><summary>Manage groups</summary><div class="groupbox">
       <input id="groupName" placeholder="Group name" maxlength="30">
       <button id="setGroup" class="sm" data-tip="Group|Gives the checked drones a group name. Groups appear in Command target and in New plan.">Group checked</button>
       <button id="ungroup" class="sm">Ungroup</button>
     </div>
+    </details>
     <div id="detail" hidden></div>
+    <section id="station" aria-label="Command station">
+      <div class="row"><strong>Command station</strong><button class="sm" id="locate">Locate</button></div>
+      <select id="stationScope" aria-label="Command recipients"></select>
+      <div id="readiness" class="hint"></div>
+              <div class="row"><label class="inl">Take off to <input id="toAlt" type="number" min="2" max="120" value="10" style="width:64px"> m</label>
+        <button id="btnTakeoff" class="primary sm" data-tip="Take off|GUIDED, arm and climb to the height, one drone a second.">Take off</button></div>
+      <div id="quick">
+        <button class="sm" id="quickMove">Move</button>
+        <button class="sm" id="quickPause">Pause</button>
+        <button class="sm" id="quickRtl">RTL</button>
+        <button class="sm" id="quickLand">Land</button>
+      </div>
+      <details id="moreCommands"><summary>More commands</summary>
+        <div class="row"><select id="flyMode" aria-label="Flight mode"></select><button id="btnMode" class="sm">Set mode</button>
+        <button id="btnDisarm" class="sm" data-tip="Disarm drones that are on the ground">Disarm</button></div>
+      <div class="row"><button id="btnFlyHere" class="sm" data-tip="Fly here|Click the map; the target drones move together and keep their spacing. You confirm the drones first.">Fly here…</button>
+        <label class="inl">at <input id="flyAlt" type="number" min="2" max="120" placeholder="same" data-tip="Leave empty to keep each drone's altitude" style="width:80px"> m</label></div>
+
+
+        <button id="quickResume" class="sm">Resume…</button>
+      </details>
+      <div id="commandResult" role="status"></div>
+    </section>
   </aside>
 
   <section id="mapwrap">
@@ -76,7 +102,7 @@
         <option value="none">No map (offline)</option>
       </select>
       <label data-tip="Fences|Show the geofence uploaded to each drone. The autopilot keeps the drone inside it even if the laptop link drops."><input type="checkbox" id="showFences"> Fences</label>
-      <label><input type="checkbox" id="showTrails" checked> Trails</label>
+      <label><input type="checkbox" id="showTrails" checked data-tip="Map symbols|Orange shows heading. Black shows GPS track while moving. Trails show past positions."> Trails</label>
     </div>
   </section>
 
@@ -89,10 +115,11 @@
     </div>
 
     <div id="tab-layers" class="tabbody">
-      <div id="layers"><p class="muted">No plans yet. Open <b>New plan</b> to draw one.</p></div>
+      <div id="savedDrafts"></div><div id="layers"><p class="muted">No plans yet. Open <b>New plan</b> to draw one.</p></div>
     </div>
 
     <div id="tab-new" class="tabbody" hidden>
+      <div class="row draftActions"><button id="saveLocal" class="sm">Save draft</button><span id="draftStatus" class="hint" role="status">On this browser</span></div>
       <div class="planhead">
         <input id="planName" placeholder="Plan name, e.g. North field" aria-label="Plan name">
         <div class="seg" id="kindSeg">
@@ -154,7 +181,7 @@
       <div class="planfoot">
         <p id="planState" class="hint"></p>
         <div class="row">
-          <button id="savePlan" class="primary" data-tip="Save plan|Plans it again on the server from exactly what is shown, checks separation, and adds it to Plans. Nothing is sent to the drones until you press Upload there.">Save plan</button>
+          <button id="savePlan" class="primary" data-tip="Save plan|Plans it again on the server from exactly what is shown, checks separation, and adds it to Plans. Nothing is sent to the drones until you choose Write mission there.">Save plan</button>
           <button id="discardDraft" class="ghost sm" data-tip="Discard|Throws this draft away and starts a new one.">Discard draft</button>
         </div>
         <p id="planMsg" class="hint"></p>
@@ -162,37 +189,132 @@
     </div>
 
     <div id="tab-swarm" class="tabbody" hidden>
-      <h3 class="sec">Fly <span class="muted" id="flyScope"></span></h3>
-      <div class="row"><label class="inl">Take off to <input id="toAlt" type="number" min="2" max="120" value="10" style="width:64px"> m</label>
-        <button id="btnTakeoff" class="primary sm" data-tip="Take off|GUIDED, arm and climb to the height, one drone a second.">Take off</button></div>
-      <div class="row"><select id="flyMode" aria-label="Flight mode"></select><button id="btnMode" class="sm">Set mode</button>
-        <button id="btnDisarm" class="sm" data-tip="Disarm drones that are on the ground">Disarm</button></div>
-      <div class="row"><button id="btnFlyHere" class="sm" data-tip="Fly here|Click the map; the target drones move together and keep their spacing. You confirm the drones first.">Fly here…</button>
-        <label class="inl">at <input id="flyAlt" type="number" min="2" max="120" placeholder="same" data-tip="Leave empty to keep each drone's altitude" style="width:80px"> m</label></div>
-      <p class="hint">Uses <b>Command target</b> in the top bar. Take off = GUIDED, arm and climb, one drone a second. Fly here moves the group together and keeps its spacing.</p>
-
-      <h3 class="sec">Formation</h3>
-      <label class="f">Behavior <select id="behKind"></select></label>
-      <p class="hint" id="behDesc"></p>
-      <label class="f">Leader <select id="behLeader"></select></label>
-      <div class="f"><span>Followers</span><div id="behFollowers" class="picks"></div></div>
-      <div class="pgrid">
-        <label>Shape <select id="fmShape">
-          <option value="v">V (behind)</option><option value="line">Line abreast</option><option value="column">Column (trail)</option>
-          <option value="echelon">Echelon right</option><option value="grid">Grid</option><option value="circle">Circle round leader</option></select></label>
-        <label>Spacing (m) <input id="fmSpacing" type="number" min="3" step="any" value="8"></label>
-        <label>Height step (m) <input id="fmStep" type="number" step="any" value="0" data-tip="Each follower this much higher than the one before: extra safety margin"></label>
-        <label>&nbsp;<button id="fmApply" class="sm">Apply shape</button></label>
+      <div class="sw-intro">
+        <div><strong>Swarm</strong>
+          <button class="sm ghost" id="swSurvey" title="Divide an area into survey routes">Plan a survey</button>
+          <button class="sm ghost" id="swHelp">Getting started</button></div>
+        <p>Choose a group and coordinate how its drones move together.</p>
       </div>
-      <div class="row"><button id="fmCapture" class="sm" data-tip="Mission Planner's 'Update Pos': use where the followers are now">Use current positions</button></div>
-      <svg id="fmSvg" viewBox="-50 -50 100 100" aria-label="Formation editor: drag followers to move their slots"></svg>
-      <p class="hint">Leader at the centre, facing up. Drag a follower, or type its slot: <b>right</b>, <b>forward</b>, <b>up</b> in metres.</p>
-      <table id="fmTable" class="fmtable"></table>
-      <div id="behParams"></div>
-      <div class="row" style="margin-top:10px"><button id="behStart" class="primary" data-tip="Start formation|Followers switch to GUIDED and hold their slots around the leader. Flip a follower's RC mode switch to take it out.">Start formation</button><button id="behCheck" class="sm">Check</button></div>
-      <div id="behMsg" class="hint"></div>
-      <div id="behRuns"></div>
+      <div id="swNav" class="seg">
+        <button id="swEdit">Formation</button>
+        <button id="swLive">Runs</button>
+        <button id="swManual">Fleet commands</button>
+      </div>
+      <div id="swEmpty" hidden>
+        <h3>Set up a formation</h3>
+        <ol>
+          <li><b>Drones</b> · Select a group and a leader.</li>
+          <li><b>Shape</b> · Preview positions and spacing.</li>
+          <li><b>Review</b> · Check readiness before starting.</li>
+        </ol>
+        <p>Connect a fleet or create one in the simulator.</p>
+        <button class="sm" id="swConnect">Connect drones</button>
+        <button class="sm" id="swSimulate">Open simulator</button>
+      </div>
+      <div id="swControls" hidden>
+        <h3 class="sec">Fly <span class="muted" id="flyScope"></span></h3>
+        <p class="hint">Uses Command target in the top bar. This does not change an active formation.</p>
+        <p id="manualNames"></p>
+        <p id="swTargetWarning" hidden>These recipients differ from your formation. Check Command target above before sending a group command.</p>
+        <button id="goStation" class="primary sm">Open Fleet commands</button>
+        <button class="sm" id="swReturn">Back to formation</button>
+      </div>
+      <div id="swMonitor" hidden>
+        <div id="behRuns"></div>
+        <div id="runStatus" role="status"></div>
+        <details id="swHistory"><summary>Run history</summary><div id="swPast"></div></details>
+        <div class="planfoot"><button id="swNew">New formation</button>
+          <button id="swEndSim" class="sm">End simulation</button></div>
+      </div>
+      <div id="swEditor">
+        <div id="swSteps" aria-label="Formation steps">
+          <button data-fstep="1">1 Drones</button><button data-fstep="2">2 Shape</button><button data-fstep="3">3 Review</button>
+        </div>
+        <div id="swConflict" hidden><p id="swConflictText"></p>
+          <button class="sm" id="swUseTarget">Use new target</button>
+          <button class="sm" id="swKeep">Keep draft</button>
+        </div>
+        <section id="swPeople">
+          <label class="f">Choose participants<select id="swSource"></select></label>
+          <div class="row"><button class="sm" id="swChecked">Use checked</button>
+            <button class="sm" id="swMembers">Edit members</button></div>
+          <div id="swPicker" hidden>
+            <input type="search" id="swFind" placeholder="Name, ID or group" aria-label="Find a member">
+            <div class="row"><button class="sm" id="swAll">Select visible</button><button class="sm" id="swNone">Clear visible</button></div>
+            <div id="behFollowers"></div>
+          </div>
+          <label class="f" id="swLeaderLabel">Leader<select id="behLeader"></select></label>
+          <button id="swUndoLeader" class="sm ghost" hidden>Undo leader change</button>
+          <p class="hint" id="swRoleHint">The leader sets the movement. Everyone else in this group follows.</p>
+          <div id="swRoles"></div>
+        </section>
+        <section id="swLayout" hidden>
+          <div id="routeTools" hidden>
+            <div class="row">
+              <button id="routeDraw" class="sm">Draw route</button>
+              <button id="routeSquare" class="sm">Add square</button>
+              <span class="hint">Fast simulator</span>
+            </div>
+            <div id="routeEdit" hidden>
+              <div class="row">
+                <label class="chk"><input id="routeLoop" type="checkbox"> Close loop</label>
+                <button id="routeUndo" class="sm ghost">Undo point</button>
+                <button id="routeClear" class="sm ghost">Clear</button>
+              </div>
+              <p id="routeInfo" class="hint"></p>
+            </div>
+          </div>
+          <div id="swPreset" class="seg">
+            <button data-form="v">V</button><button data-form="line">Line</button><button data-form="column">Column</button>
+          </div>
+          <div class="pgrid">
+            <label>Shape <select id="fmShape"><option value="v">V (behind)</option><option value="line">Line abreast</option><option value="column">Column (trail)</option>
+          <option value="echelon">Echelon right</option><option value="grid">Grid</option><option value="circle">Circle round leader</option><option value="custom" disabled>Custom</option></select></label>
+            <label>Spacing (m) <input id="fmSpacing" type="number" min="3" step="any" value="8"></label>
+          </div>
+          <div id="swDiagram">
+            <svg id="fmSvg" viewBox="-50 -50 100 100" aria-label="Formation preview"></svg>
+            <div class="row"><button class="sm ghost" id="swExpand">Expand preview</button>
+              <button class="sm ghost" id="swUndo">Undo</button><button class="sm ghost" id="swResetShape">Reset</button></div>
+          </div>
+          <p class="hint">Triangle = leader. Drag a numbered follower or edit its position below.</p>
+          <details id="swPositions"><summary>Edit positions</summary>
+            <button id="fmCapture" class="sm">Use current positions</button>
+            <table id="fmTable" class="fmtable"></table>
+          </details>
+          <details id="swAdvanced"><summary>Advanced settings <span id="swChanges"></span></summary>
+            <label class="f">Behavior<select id="behKind"></select></label>
+            <p class="hint" id="behDesc"></p>
+            <label class="f">Height step (m)<input id="fmStep" type="number" step="any" value="0"></label>
+            <div id="behParams"></div>
+            <button class="sm" id="swDefaults">Restore defaults</button>
+          </details>
+        </section>
+        <section id="swReview" hidden>
+          <div id="swReviewList"></div>
+          <h3 class="sec">Readiness</h3>
+          <p class="hint">Check looks at links, GPS, follower availability and planned spacing. It won’t move any drones or check the route.</p>
+          <div id="swIssues" role="status"></div>
+        </section>
+        <div class="planfoot" id="swFoot">
+          <button class="sm" id="swPrepare" hidden>Open Fleet commands</button>
+          <div id="swSummary"></div>
+          <div id="behMsg" role="status"></div>
+          <div class="row"><button id="swBack" class="ghost">Back</button>
+            <button id="swNextStep" class="primary">Choose shape</button>
+            <button id="behCheck" class="primary" hidden>Check formation</button>
+            <button id="behStart" class="primary" hidden>Review and start</button></div>
+        </div>
+      </div>
+      <div id="swPracticeBar">
+        <button class="sm" id="swTry">Try 3 simulated drones</button>
+      </div>
     </div>
+    <dialog id="swLarge"><div id="swCanvas"></div><button id="swShrink">Close preview</button></dialog>
+    <dialog id="swConfirm"><h2>Start formation?</h2><div id="swConfirmInfo"></div>
+      <p>Followers will change mode and move to their positions. Keep every RC transmitter in hand.</p>
+      <div class="row end"><button id="swCancel">Cancel</button><button class="primary" id="swGo">Start formation</button></div>
+    </dialog>
 
     <div id="tab-sim" class="tabbody" hidden>
       <div class="seg" id="engSeg">
@@ -250,7 +372,9 @@
   </aside>
 </main>
 
-<footer id="log"><div id="events"></div>
+<div id="eventBar"><button id="toggleFleet" class="sm">Hide fleet</button><button id="togglePanel" class="sm">Hide panel</button>
+  <span id="eventNotice" role="status"></span><button id="toggleLog" class="sm" aria-expanded="false">Events</button></div>
+<footer id="log" hidden><div id="events"></div>
   <label class="tipsToggle" data-tip="Tips|Show these explanations when you hover over a control. Untick to turn them off."><input type="checkbox" id="tipsOn" checked> Tips</label>
 </footer>
 <div id="tip" role="tooltip" hidden><b></b><span></span></div>
@@ -318,13 +442,13 @@
 </dialog>
 
 <dialog id="killDlg">
-  <h3>Kill motors</h3>
+  <h3>Kill Motors</h3>
   <p>Force-disarms one drone immediately. <b>An airborne drone will fall.</b> Use only on the ground or in a real emergency.</p>
   <label class="f">Drone <select id="killDrone"></select></label>
   <label class="f">Type KILL to confirm <input id="killConfirm" autocomplete="off"></label>
   <div class="row end">
     <button id="killCancel">Cancel</button>
-    <button id="killGo" class="danger">Kill</button>
+    <button id="killGo" class="danger">Kill Motors</button>
   </div>
 </dialog>
 
@@ -337,6 +461,9 @@
 </dialog>
 
 <script src="vendor/leaflet.js"></script>
+<script src="first-formation.js"></script>
+<script src="formation-route.js"></script>
+<script src="formation-editor.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

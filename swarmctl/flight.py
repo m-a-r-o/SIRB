@@ -23,56 +23,88 @@ class Flight:
     def __init__(self, core, behaviors):
         self.core, self.behaviors = core, behaviors
         self.moves: dict[int, dict] = {}     # sysid -> relocation in progress (for the map)
+        self.taking_off: dict[int, asyncio.Task] = {}
         self.fence_of = None                 # sysid -> fence uploaded to it (TaskEngine.fence_of)
 
     def _busy(self, v) -> str:
         if v.paused:
             return "paused"
-        if v.task and not v.excluded and v.task_state in ("taking_off", "executing", "returning", "uploaded"):
+        if v.task and not v.excluded and v.task_state in ("taking_off", "executing", "returning", "uploaded", "waiting to take off"):
             return "assigned to a plan"
         r = self.behaviors.run_of(v.sysid)
         if r and v.sysid != r.leader_id:
             return f"following in {r.behavior.name}"
         return ""
 
+    def takeoff_problem(self, v):
+        return (self._busy(v) or v.position_problem() or
+                ("already flying" if v.airborne else "") or
+                ("pre-arm checks failing" if not v.armed and v.prearm_ok is False else ""))
+
+    def cancel_takeoffs(self, ids):
+        for sysid in ids:
+            job = self.taking_off.get(sysid)
+            if job and not job.done():
+                job.cancel()
+
     async def takeoff(self, scope, alt: float, stagger: float = 1.0) -> dict:
         alt = float(alt)
         if not 2 <= alt <= MAX_TAKEOFF_ALT:
             raise ValueError(f"Take-off altitude must be 2–{MAX_TAKEOFF_ALT:.0f} m")
-        ids = self.core.scope_ids(scope)
+        ids = sorted(set(self.core.scope_ids(scope)))
         skipped, go = {}, []
         for s in ids:
             v = self.core.vehicles[s]
-            why = self._busy(v) or ("no link" if not v.connected else "") or \
-                ("already flying" if v.airborne else "") or ("no GPS fix" if v.gps_fix < 3 else "") or \
-                ("pre-arm checks failing" if v.prearm_ok is False else "")
+            why = "takeoff pending" if s in self.taking_off else self.takeoff_problem(v)
             if why:
                 skipped[s] = why
             else:
                 go.append(s)
 
-        async def one(i, s):
+        async def one(i, s, v):
             await asyncio.sleep(i * stagger)
-            v = self.core.vehicles[s]
+            def blocked():
+                return "vehicle changed" if self.core.vehicles.get(s) is not v else self.takeoff_problem(v)
+            if reason := blocked():
+                return s, reason
             if not await self.core.set_mode(s, GUIDED):
                 return s, "would not enter GUIDED"
             # the EKF can still be settling just after pre-arm reports OK: keep trying for up to 20 s
             for _ in range(10):
+                if reason := blocked():
+                    return s, reason
                 if await self.core.arm(s, True):
                     break
                 await asyncio.sleep(2.0)
             else:
                 return s, "arming refused: " + (v.texts[-1][2] if v.texts else "check pre-arm messages")
+            if reason := blocked():
+                return s, "Check armed state immediately. Takeoff cancelled. " + reason
+            if v.mode != GUIDED:
+                return s, "mode changed. Check armed state"
             if not await self.core.takeoff(s, alt):
-                await self.core.arm(s, False)
-                return s, "take-off refused (disarmed again)"
+                return s, "takeoff unconfirmed. Check flight and armed state immediately"
             for _ in range(60):          # 6 s to get off the ground
-                if v.alt > 0.5:
+                if v.alt > 0.5 and not v.position_problem():
                     return s, "ok"
                 await asyncio.sleep(0.1)
-            return s, "armed but not climbing"
+            return s, "climb unconfirmed. Check armed state and altitude"
 
-        res = dict(await asyncio.gather(*(one(i, s) for i, s in enumerate(go))))
+        jobs = {s: asyncio.create_task(one(i, s, self.core.vehicles[s])) for i, s in enumerate(go)}
+        self.taking_off.update(jobs)
+        try:
+            outcomes = await asyncio.gather(*jobs.values(), return_exceptions=True)
+            res = {}
+            for sysid, outcome in zip(go, outcomes):
+                if isinstance(outcome, asyncio.CancelledError):
+                    res[sysid] = "takeoff interrupted. Verify armed state"
+                elif isinstance(outcome, Exception):
+                    res[sysid] = f"takeoff unconfirmed. Check aircraft. {outcome}"
+                else:
+                    res[sysid] = outcome[1]
+        finally:
+            for sysid in jobs:
+                self.taking_off.pop(sysid, None)
         ok = [s for s, r in res.items() if r == "ok"]
         self.core.event("info", f"TAKE OFF to {alt:g} m: {len(ok)}/{len(go)} climbing" +
                         (f", {len(skipped)} skipped" if skipped else ""))
@@ -112,11 +144,7 @@ class Flight:
         ids, skipped = [], {}
         for s in self.core.scope_ids(scope):
             v = self.core.vehicles[s]
-            r = self.behaviors.run_of(s)
-            why = ("not flying" if not v.airborne else "") or self._busy(v) or \
-                ("no link" if not v.connected else "") or ("no position" if v.lat is None else "")
-            if r and s == r.leader_id:
-                why = ""                     # moving the leader is how a formation is flown
+            why = v.position_problem() or ("not flying" if not v.airborne else "") or self._busy(v)
             if why:
                 skipped[s] = why
             else:
@@ -151,8 +179,8 @@ class Flight:
             raise ValueError("Drone has no link")
         if not v.airborne:
             raise ValueError(f"{v.name or 'Drone %d' % sysid} is on the ground: take off first")
-        if v.lat is None:
-            raise ValueError("Drone has no position")
+        if problem := v.position_problem():
+            raise ValueError(problem)
         if v.mode == AUTO:
             raise ValueError("Drone is flying its mission: Pause it first, then drag it")
         if v.mode_name not in ("LOITER", "GUIDED", "BRAKE", "POSHOLD", "RTL"):

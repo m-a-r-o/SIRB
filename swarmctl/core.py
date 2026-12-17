@@ -24,6 +24,10 @@ QUIET = [27, 29, 36, 65, 116, 62, 129, 137, 152, 163, 178, 182, 193, 241]
 ACK_IN_PROGRESS = 5
 
 
+def valid_position(lat, lon):
+    return (lat != 0 or lon != 0) and abs(lat) <= 900000000 and abs(lon) <= 1800000000
+
+
 class CommandError(Exception):
     pass
 
@@ -198,6 +202,8 @@ class Core:
         if sysid in (0, 255) or compid not in (1,):   # ignore GCSs and non-autopilot components
             return
         t = msg.get_type()
+        if t == "HEARTBEAT" and (msg.type == mavlink.MAV_TYPE_GCS or msg.autopilot == mavlink.MAV_AUTOPILOT_INVALID):
+            return
         if sysid not in self.vehicles and t != "HEARTBEAT":
             return
         now = time.monotonic()
@@ -214,6 +220,15 @@ class Core:
         st.rx += 1
         st.last_heard = now
         st.sample(now)
+        if v.last_heard and now - v.last_heard > 3:
+            v.configured = False
+            v.raw_position = v.home = None
+            v.gps_time = v.pos_time = v.last_heartbeat = 0
+            v.gps_fix = 0
+            v.gps_track = None
+            v.heading_valid = False
+            v.prearm_ok = None
+            self._last_pos_ms.pop(sysid, None)
         v.last_heard = now
         self._handle(v, msg, t)
 
@@ -336,24 +351,33 @@ class Core:
                 v.commanded_mode = v.mode
             if not v.configured:
                 v.configured = True
+                v.last_stream_request = time.monotonic()
                 asyncio.ensure_future(self._configure(v))
+            elif (time.monotonic() - v.last_stream_request > 15 and
+                  (time.monotonic() - v.pos_time > 3 or time.monotonic() - v.gps_time > 5)):
+                v.last_stream_request = time.monotonic()
+                for msgid in (33, 24):
+                    self.send(v.sysid, self._cmd_msg(v.sysid, mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
+                                                   (msgid, 1e6 / STREAMS[msgid])))
         elif t == "GLOBAL_POSITION_INT":
             # two links deliver the same stream: never let an older sample overwrite a newer one
             last = self._last_pos_ms.get(v.sysid)
             if last is not None and 0 < (last - m.time_boot_ms) < 5000:
                 return
             self._last_pos_ms[v.sysid] = m.time_boot_ms
-            if m.lat == 0 and m.lon == 0:  # no GPS fix yet
-                return
-            v.lat, v.lon = m.lat / 1e7, m.lon / 1e7
             v.alt = m.relative_alt / 1000.0
             v.amsl = m.alt / 1000.0
+            if not valid_position(m.lat, m.lon):
+                v.pos_time = 0
+                return
+            v.lat, v.lon = m.lat / 1e7, m.lon / 1e7
             v.vx, v.vy, v.vz = m.vx / 100.0, m.vy / 100.0, m.vz / 100.0
             v.pos_time = time.monotonic()
             for f in self.relays.get(v.sysid, ()):   # e.g. onboard FOLLOW: followers need the leader's position
                 if f != v.sysid:
                     self.send_raw(f, m.get_msgbuf())
-            if m.hdg != 65535:
+            v.heading_valid = 0 <= m.hdg < 36000
+            if v.heading_valid:
                 v.heading = m.hdg / 100.0
             if not v.trail or abs(v.trail[-1][0] - v.lat) + abs(v.trail[-1][1] - v.lon) > 2e-5:
                 v.trail.append((v.lat, v.lon))
@@ -366,6 +390,12 @@ class Core:
                 v.prearm_ok = bool(m.onboard_control_sensors_health & PREARM)
         elif t == "GPS_RAW_INT":
             v.gps_fix, v.sats = m.fix_type, m.satellites_visible
+            v.gps_time = time.monotonic()
+            v.raw_position = ((m.lat / 1e7, m.lon / 1e7)
+                              if m.fix_type >= 3 and valid_position(m.lat, m.lon) else None)
+            # GPS course is independent of yaw. Suppress unknown values and low-speed jitter.
+            vel, cog = getattr(m, "vel", 65535), getattr(m, "cog", 65535)
+            v.gps_track = cog / 100 if v.raw_position and 50 <= vel < 65535 and 0 <= cog < 36000 else None
         elif t == "VFR_HUD":
             v.groundspeed = m.groundspeed
         elif t == "MISSION_CURRENT":
@@ -374,7 +404,8 @@ class Core:
         elif t == "MISSION_ITEM_REACHED":
             v.reached_seq = m.seq
         elif t == "HOME_POSITION":
-            v.home = (m.latitude / 1e7, m.longitude / 1e7)
+            v.home = ((m.latitude / 1e7, m.longitude / 1e7)
+                      if valid_position(m.latitude, m.longitude) else None)
         elif t == "STATUSTEXT":
             text = m.text if isinstance(m.text, str) else m.text.decode(errors="replace")
             text = text.rstrip("\x00")

@@ -20,11 +20,20 @@ from .behaviors import BEHAVIORS
 from .geo import LocalFrame
 from .missions import REGISTRY
 from .planner import LAUNCH_DEFAULTS
+from .practice import SHAPES, first_formation
+from .fast_route import FastRoute, validate_route
 from .tasks import PlanConflict
 from .vehicle import MODE_IDS
 
 log = logging.getLogger("swarmctl.server")
 WEB = Path(__file__).parent / "web"
+
+
+async def practice(request):
+    shape = request.match_info["shape"]
+    if shape not in SHAPES:
+        raise web.HTTPNotFound()
+    return web.json_response(first_formation(shape))
 
 
 class Server:
@@ -38,6 +47,7 @@ class Server:
         self.clients: set[web.WebSocketResponse] = set()
         self.app = web.Application()
         self.app.router.add_get("/ws", self.ws)
+        self.app.router.add_get("/practice/first-formation/{shape}", practice)
         self.app.router.add_get("/", lambda r: web.FileResponse(WEB / "index.html"))
         self.app.router.add_static("/", WEB)
 
@@ -54,7 +64,8 @@ class Server:
             prog[L.id] = {str(s): self.tasks.progress(L, s) for s in L.drones}
         return {
             "type": "snapshot", "t": time.time(),
-            "vehicles": [v.to_dict() for v in sorted(self.core.vehicles.values(), key=lambda v: v.sysid)],
+            "vehicles": [dict(v.to_dict(), takeoff_problem=self.flight.takeoff_problem(v) if self.flight else "")
+                         for v in sorted(self.core.vehicles.values(), key=lambda v: v.sysid)],
             "groups": self.core.groups,
             "links": self.core.link_health(),
             "layers_version": self.tasks.version,
@@ -129,6 +140,8 @@ class Server:
     async def dispatch(self, r: dict):
         op = r.get("op")
         c, s, t = self.core, self.safety, self.tasks
+        if op in ("pause", "land", "rtl", "disarm") and self.flight:
+            self.flight.cancel_takeoffs(c.scope_ids(r.get("scope")))
         if op == "pause":
             return await s.pause(r.get("scope"))
         if op == "resume_report":
@@ -142,6 +155,8 @@ class Server:
         if op == "kill":
             if r.get("confirm") != "KILL":
                 raise ValueError("Kill needs confirmation")
+            if self.flight:
+                self.flight.cancel_takeoffs([int(r["sysid"])])
             return await s.kill(int(r["sysid"]))
         if op == "mode":
             sysid = int(r["sysid"])
@@ -212,7 +227,13 @@ class Server:
         # ---- hands-on flight
         f = self.flight
         if op == "takeoff":
-            return await f.takeoff(r.get("scope"), float(r.get("alt", 10)))
+            ids = set(self.core.scope_ids(r.get("scope")))
+            simulated = ids.intersection(self.sim.sysids if self.sim else [])
+            if simulated and simulated != ids:
+                raise ValueError("Select simulated or live drones separately")
+            if "simulation" in r and bool(simulated) != r["simulation"]:
+                raise ValueError("Target changed. Check the recipients again.")
+            return await f.takeoff({"type": "drones", "ids": sorted(ids)}, float(r.get("alt", 10)))
         if op == "scope_mode":
             return await f.set_mode(r.get("scope"), r["mode"])
         if op == "disarm":
@@ -222,18 +243,51 @@ class Server:
             return await f.relocate(int(r["sysid"]), float(r["lat"]), float(r["lon"]),
                                     float(alt) if alt not in (None, "") else None)
         if op == "fly_to":
+            if r.get("run") is not None:
+                run = self.behaviors.runs.get(r["run"])
+                if (not run or run.state != "running" or run.leader_id is None
+                        or r.get("scope") != {"type": "drones", "ids": [run.leader_id]}):
+                    raise ValueError("The formation or leader changed. Choose a destination again.")
             alt = r.get("alt")
             return await f.fly_to(r.get("scope"), float(r["lat"]), float(r["lon"]),
                                   float(alt) if alt not in (None, "") else None)
         # ---- behaviors
         b = self.behaviors
-        if op == "beh_check":
-            return {"problems": b.check(r["kind"], _int(r.get("leader")), [int(x) for x in r.get("followers", [])],
-                                        {int(k): tuple(v) for k, v in r.get("offsets", {}).items()})}
-        if op == "beh_start":
-            return await b.start(r["kind"], r.get("params", {}), _int(r.get("leader")),
-                                 [int(x) for x in r.get("followers", [])],
-                                 {int(k): tuple(v) for k, v in r.get("offsets", {}).items()})
+        if op in ("beh_check", "beh_start"):
+            leader = _int(r.get("leader"))
+            followers = [int(x) for x in r.get("followers", [])]
+            offsets = {int(k): tuple(v) for k, v in r.get("offsets", {}).items()}
+            ids = followers + ([leader] if leader is not None else [])
+            simulated = set(ids).intersection(self.sim.sysids if self.sim else [])
+            problems = []
+            if "members" in r and sorted(ids) != sorted(r["members"]):
+                problems.append("Participants changed. Review the formation.")
+            if simulated and len(simulated) != len(set(ids)):
+                problems.append("Keep simulated and connected drones in separate formations.")
+            if "simulated" in r and simulated != set(r["simulated"]):
+                problems.append("The simulation changed. Review the formation.")
+            if not problems:
+                problems = b.check(r["kind"], leader, followers, offsets)
+            route = r.get("route")
+            if route is not None:
+                issue = validate_route(self.sim, ids, leader, r["kind"], route)
+                if issue:
+                    problems.append(issue)
+            if problems or op == "beh_check":
+                return {"started": False, "problems": problems}
+            params = r.get("params", {})
+            if route is None:
+                return await b.start(r["kind"], params, leader, followers, offsets)
+            ctrl = self.sim.ctrl
+            result = await b.start(r["kind"], dict(params, turn_with="north (fixed)"), leader, followers, offsets)
+            if result["started"]:
+                run = b.runs[result["id"]]
+                if (ctrl is not self.sim.ctrl or run.dropped or
+                        validate_route(self.sim, ids, leader, r["kind"], route)):
+                    await b.stop(run.id)
+                    return {"started": False, "problems": ["Simulation changed. Check again."]}
+                ctrl["routes"][run.id] = FastRoute(run, ctrl["copters"][leader], route)
+            return result
         if op == "beh_stop":
             return await b.stop(r["id"])
         if op == "capture_offsets":

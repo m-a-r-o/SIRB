@@ -69,7 +69,7 @@ h3 { margin: 0 0 8px; }
 .em.resume { background: var(--resume-bg); border-color: var(--resume-bg); color: var(--resume-fg); }
 .em.rtl { border-color: var(--rtl); color: var(--rtl); }
 .em.land { border-color: var(--land); color: var(--land); }
-.em.kill { border-color: var(--danger); color: var(--danger); }
+.em.kill { border-color: var(--danger); color: var(--danger); white-space: nowrap; flex-shrink: 0; }
 
 main { display: grid; grid-template-columns: 330px minmax(0, 1fr) 350px; min-height: 0; }
 aside { background: var(--panel); overflow: auto; min-height: 0; }
@@ -342,3 +342,29 @@ details.psec[data-sec="running"] > summary { color: var(--accent); }
 #fleet .ph .row { flex-wrap: nowrap; }
 
 .brand .ver { font-weight: 400; font-size: 12px; opacity: .6; margin-left: 4px; }
+
+/* Fleet operations remain reachable while the roster and details scroll. */
+#fleet { min-width:0 }
+#fleet > * { flex-shrink:0 }
+#fleet #vlist { flex:1 1 auto; min-height:86px }
+#fleet #detail { max-height:155px; overflow:auto }
+.groupsFold summary, #moreCommands summary { cursor:pointer; font-size:13px; padding:5px 0; color:var(--accent) }
+.groupsFold summary { padding-left:12px; border-top:1px solid var(--line) }
+#station { background:var(--panel); border-top:1px solid var(--line); padding:9px 12px; display:grid; gap:6px; font-size:14px; position:sticky; bottom:0; z-index:2 }
+#station > .row { justify-content:space-between }
+#station select { min-width:0; max-width:100%; font-size:13px }
+#station #stationScope { width:100% }
+#station #flyMode { flex:1 }
+#station #btnTakeoff { flex:1 }
+#station #quick { display:grid; grid-template-columns:repeat(4,1fr); gap:5px }
+#station #moreCommands .row { margin-bottom:6px }
+#commandResult:not(:empty), #readiness { font-size:12px; line-height:1.4; max-height:56px; overflow:auto; overflow-wrap:anywhere }
+#readiness { margin:0 }
+#station:focus-within { box-shadow:inset 3px 0 var(--accent) }
+#savedDrafts .row { justify-content:space-between; padding-bottom:8px; overflow-wrap:anywhere }
+.draftActions { margin-bottom:10px }
+#confirmMsg { white-space:pre-line; overflow-wrap:anywhere; max-height:48vh; overflow:auto }
+.drone-icon svg { overflow:visible; pointer-events:none }
+.drone-icon.estimate svg { opacity:.55 }
+.drone-icon.estimate .drone-label { border:1px dashed white; background:#684715; color:white }
+@media(max-height:650px) { #station { position:static } }
