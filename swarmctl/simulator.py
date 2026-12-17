@@ -84,6 +84,7 @@ class FakeCopter:
         self.armed = False
         self.speed = 10.0
         self.target = None                      # (x, y, z)
+        self.takeoff_alt = None                 # as ArduCopter: landed state TAKEOFF for the whole climb
         self.battery = 100.0
         self.endurance_s = endurance_min * 60
         self.mission = {0: [], 1: []}           # mission_type -> items
@@ -166,8 +167,11 @@ class FakeCopter:
                                                      base, self.mode, st, 3)
         if msgid == 245:
             state = 1
+            if self.takeoff_alt is not None and (self.z >= self.takeoff_alt - 0.5 or self.mode not in (GUIDED, AUTO)):
+                self.takeoff_alt = None             # climb finished (or interrupted): IN_AIR from here on
             if self.z > 0:
-                state = 4 if self.mode == LAND else 3 if self.z <= .3 and self.vel[2] > 0 else 2
+                climbing = self.takeoff_alt is not None and self.mode in (GUIDED, AUTO) and self.z < self.takeoff_alt - 0.5
+                state = 4 if self.mode == LAND else 3 if climbing or (self.z <= .3 and self.vel[2] > 0) else 2
             return mavlink.MAVLink_extended_sys_state_message(0, state)
         if msgid == 33:
             return mavlink.MAVLink_global_position_int_message(
@@ -279,6 +283,7 @@ class FakeCopter:
             ok = self.mode == GUIDED and self.armed and not self.airborne
             if ok:
                 self.target = (self.x, self.y, m.param7)
+                self.takeoff_alt = m.param7
             self.ack(link, c, 0 if ok else 4)
         elif c == mavlink.MAV_CMD_DO_CHANGE_SPEED:
             if m.param2 > 0:
@@ -423,7 +428,9 @@ class FakeCopter:
         it = items[self.seq]
         c = it.command
         if c == 22:
+            self.takeoff_alt = it.z
             if self.fly_to(self.x, self.y, it.z, dt):
+                self.takeoff_alt = None
                 self.advance()
         elif c == 16:
             tx, ty = self.xy(it.x / 1e7, it.y / 1e7)

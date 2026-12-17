@@ -359,7 +359,7 @@ function rowHtml(v) {
       ${linkChips(v)}
       ${(fs => fs ? `<span class="fsChip fs-${fs.cls}" data-tip="Failsafes|Open the drone (click its name) to see each setting.">${esc(fs.txt)}</span>` : '')(failsafeState(v))}
       <button type="button" data-messages="${v.sysid}" class="messageLink ${v.prearm_ok===false&&!v.armed?'warn':''}">${v.connected && v.prearm_ok===false && !v.armed?'Pre-arm failing':'Messages'}</button>
-      ${v.task_state ? `<span>task <b>${esc(v.task_state.replace('_', ' '))}</b></span>` : ''}
+      ${v.task_state ? `<span>task <b>${v.excluded ? 'left plan' : esc(v.task_state.replace('_', ' '))}</b></span>` : ''}
       ${v.paused ? '<span class="pausedtxt">PAUSED</span>' : ''}
       ${problems.length ? `<span class="warn">${esc(problems.join(' · '))}</span>` : ''}
     </div>`;

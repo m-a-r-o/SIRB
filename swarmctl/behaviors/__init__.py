@@ -42,7 +42,7 @@ from ..vehicle import FOLLOW, GUIDED, LOITER, RTL, LAND
 __all__ = ["Behavior", "Param", "BEHAVIORS", "BehaviorEngine", "BehaviorRun"]
 
 LEADER_STALE_S = 1.5        # leader position older than this: followers hold
-LEADER_LOST_S = 10.0        # ...and after this long the behavior stops, followers LOITER
+LEADER_LOST_S = 10.0        # ...and after this long the behavior stops, followers hover in GUIDED
 MIN_SEPARATION_M = 3.0      # formation slots closer than this are refused
 
 
@@ -85,7 +85,7 @@ class Behavior:
         raise NotImplementedError
 
     def teardown(self, swarm):
-        """Called when the behavior stops, before followers are put in LOITER."""
+        """Called when the behavior stops, before followers are told to hover in place."""
 
     def on_pause(self, swarm, sysids):
         pass
@@ -381,9 +381,17 @@ class BehaviorEngine:
             if v and v.behavior == run.id:
                 v.behavior = None
         if hold:
-            # followers that are still ours and flying: hold position in LOITER
+            # followers that are still ours and flying: hover where they are in GUIDED. Not LOITER: LOITER
+            # follows the throttle stick, so with the stick low (or no RC, as in SITL) they would descend and land.
             fly = [s for s in ids if (v := self.core.vehicles.get(s)) and v.airborne and v.mode in (GUIDED, FOLLOW)]
-            await asyncio.gather(*(self.core.set_mode(s, LOITER, emergency=True) for s in fly))
+
+            async def hover(s):
+                v = self.core.vehicles[s]
+                if v.mode != GUIDED and not await self.core.set_mode(s, GUIDED, emergency=True):
+                    return
+                if v.lat is not None:
+                    self.core.goto(s, v.lat, v.lon, v.alt)
+            await asyncio.gather(*(hover(s) for s in fly))
         if run.leader_id is not None and run.leader_id in self.core.vehicles and \
                 not any(r.leader_id == run.leader_id for r in self.active() if r is not run):
             asyncio.ensure_future(self.core.set_rate(run.leader_id, 33, 4.0))
@@ -391,7 +399,7 @@ class BehaviorEngine:
             left = await self.restore_params(only=run.changed)
             if left:
                 run.log("could not restore yet (will retry when connected): " + ", ".join(left), "warn")
-        run.log(f"{state}: {reason}" + (" — followers holding in LOITER" if hold else ""),
+        run.log(f"{state}: {reason}" + (" — followers hovering in place (GUIDED)" if hold else ""),
                 "info" if state == "stopped" else "warn")
 
     # ------------------------------------------------------------ speeds

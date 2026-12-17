@@ -87,7 +87,7 @@ class Flight:
             if not await self.core.takeoff(s, alt):
                 return s, "takeoff unconfirmed. Check flight and armed state immediately"
             for _ in range(60):          # 6 s to get off the ground
-                if v.flight_state == "Flying" and not v.position_problem():
+                if v.airborne and not v.position_problem():     # TAKEOFF state lasts the whole climb
                     return s, "ok"
                 await asyncio.sleep(0.1)
             return s, "climb unconfirmed. Check armed state and altitude"

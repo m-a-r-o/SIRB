@@ -451,11 +451,13 @@ class TaskEngine:
                 if res != 0:
                     raise RuntimeError("mission start refused")
                 v.task_state = "taking_off"
-                for _ in range(30):                             # confirm it actually climbs
-                    if v.flight_state == "Flying":
+                # confirm it left the ground. ArduCopter reports TAKEOFF (not IN_AIR) for the whole climb
+                # to the take-off altitude, which can take well over 15 s: that counts as off the ground.
+                for _ in range(30):
+                    if v.airborne:
                         break
                     await asyncio.sleep(0.5)
-                if v.flight_state == "Flying":
+                if v.airborne:
                     break
             else:
                 raise RuntimeError("did not take off after mission start")

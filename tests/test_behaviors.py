@@ -50,7 +50,7 @@ async def teardown(core, task):
 async def fly_up(core, flight):
     r = await flight.takeoff({"type": "fleet"}, 10, stagger=0.2)
     assert all(x == "ok" for x in r["result"].values()), r
-    assert await wait_for(lambda: all(v.alt > 9 for v in core.vehicles.values()), 15)
+    assert await wait_for(lambda: all(v.alt > 9 and v.flight_state == "Flying" for v in core.vehicles.values()), 15)
 
 
 @pytest.mark.asyncio
@@ -90,11 +90,14 @@ async def test_takeoff_fly_here_and_formation():
         assert await wait_for(lambda: 4 in run.dropped, 5)
         assert run.state == "running"
 
-        # leader lands: formation stops and the remaining followers hold in LOITER
+        # leader lands: formation stops and the remaining followers hover in place in GUIDED
+        # (not LOITER, which would descend with the throttle stick low or no RC)
         await core.set_mode(1, LAND)
         assert await wait_for(lambda: run.state == "stopped", 30)
         assert run.reason == "leader landed"
-        assert await wait_for(lambda: all(core.vehicles[s].mode == LOITER for s in (2, 3)), 5)
+        assert await wait_for(lambda: all(core.vehicles[s].mode == GUIDED for s in (2, 3)), 5)
+        await asyncio.sleep(2)
+        assert all(core.vehicles[s].airborne and core.vehicles[s].alt > 4.5 for s in (2, 3)), {s: (core.vehicles[s].flight_state, core.vehicles[s].alt, core.vehicles[s].mode) for s in (1, 2, 3)}
     finally:
         await teardown(core, task)
 
@@ -117,7 +120,7 @@ async def test_onboard_follow():
             {s: slot_error(core, run.targets, s) for s in (2, 3)}
         await beh.stop(run.id)
         assert 1 not in core.relays
-        assert await wait_for(lambda: all(core.vehicles[s].mode == LOITER for s in (2, 3)), 5)
+        assert await wait_for(lambda: all(core.vehicles[s].mode == GUIDED for s in (2, 3)), 5)
     finally:
         await teardown(core, task)
 
