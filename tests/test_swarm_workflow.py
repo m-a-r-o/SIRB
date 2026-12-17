@@ -11,7 +11,7 @@ from swarmctl.server import Server
 def station():
     core = SimpleNamespace(vehicles={
         i: SimpleNamespace(connected=True, name=f"Drone {i}", lat=1, gps_fix=3,
-                           paused=False, mode=0, airborne=True, task=None, alt=10, position_problem=lambda: "")
+                           paused=False, mode=0, airborne=True, flight_state="Flying", task=None, alt=10, position_problem=lambda: "")
         for i in [4, 5, 6]
     })
     safety = SimpleNamespace(hooks_pause=[], hooks_resume=[])
@@ -33,10 +33,12 @@ async def test_review_does_not_start_and_start_rechecks():
     assert not (await Server.dispatch(s, request()))["problems"]
     s.behaviors.start.assert_not_awaited()
     s.core.vehicles[4].airborne = False
+    s.core.vehicles[4].flight_state = "Grounded"
     result = await Server.dispatch(s, request(op="beh_start"))
     assert not result["started"] and "Drone 4" in result["problems"][0]
     s.behaviors.start.assert_not_awaited()
     s.core.vehicles[4].airborne = True
+    s.core.vehicles[4].flight_state = "Flying"
     assert (await Server.dispatch(s, request(op="beh_start")))["started"]
     assert s.behaviors.start.await_args.args[2:4] == (5, [4, 6])
 
