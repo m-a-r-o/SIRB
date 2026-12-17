@@ -6,7 +6,8 @@ from tests.test_e2e import wait_for
 from tests.test_launch import setup
 
 GOOD = {"FS_THR_ENABLE": 1, "FS_GCS_ENABLE": 1, "BATT_FS_LOW_ACT": 2, "BATT_FS_CRT_ACT": 1,
-        "BATT_LOW_VOLT": 14.0, "BATT_CRT_VOLT": 13.2, "BATT_LOW_MAH": 0, "BATT_CRT_MAH": 0, "THR_DZ": 100}
+        "BATT_LOW_VOLT": 14.0, "BATT_CRT_VOLT": 13.2, "BATT_LOW_MAH": 0, "BATT_CRT_MAH": 0, "THR_DZ": 100,
+        "FENCE_ENABLE": 1, "FENCE_TYPE": 3, "FENCE_ACTION": 1, "FENCE_ALT_MAX": 100, "FENCE_RADIUS": 300}
 
 
 def levels(p, cells=None):
@@ -25,6 +26,8 @@ def test_risky_settings_are_flagged():
     assert levels(dict(GOOD, FS_GCS_ENABLE=0))["FS_GCS_ENABLE"] == "check"
     assert levels(dict(GOOD, BATT_FS_CRT_ACT=5))["BATT_FS_CRT_ACT"] == "bad"        # terminate
     assert levels(dict(GOOD, THR_DZ=10))["THR_DZ"] == "check"
+    assert levels(dict(GOOD, FENCE_ENABLE=0))["FENCE_ENABLE"] == "check"           # drone has no fence
+    assert levels(dict(GOOD, FENCE_ACTION=0))["FENCE_ENABLE"] == "check"           # fence only reports
     # critical off but low set: worth a look, not unsafe
     assert levels(dict(GOOD, BATT_FS_CRT_ACT=0))["BATT_FS_CRT_ACT"] == "check"
     # an action with no trigger level never fires

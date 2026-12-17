@@ -96,7 +96,8 @@ class FakeCopter:
                        "SYSID_THISMAV": float(sysid),
                        # ArduCopter-like failsafe settings (see failsafes.py)
                        "FS_THR_ENABLE": 1.0, "FS_GCS_ENABLE": 1.0, "BATT_FS_LOW_ACT": 2.0, "BATT_FS_CRT_ACT": 1.0,
-                       "BATT_LOW_VOLT": 10.5, "BATT_CRT_VOLT": 9.9, "BATT_LOW_MAH": 0.0, "BATT_CRT_MAH": 0.0, "THR_DZ": 100.0}
+                       "BATT_LOW_VOLT": 10.5, "BATT_CRT_VOLT": 9.9, "BATT_LOW_MAH": 0.0, "BATT_CRT_MAH": 0.0, "THR_DZ": 100.0,
+                       "FENCE_TYPE": 4.0, "FENCE_ACTION": 1.0, "FENCE_ALT_MAX": 100.0, "FENCE_RADIUS": 300.0}
         self.intervals = {0: 1.0, 245: 0.5, 33: 0.25, 1: 1.0, 24: 1.0, 74: 1.0, 42: 1.0}
         self.last_sent = {}
         self.upload = None                      # (mission_type, count, items, link)

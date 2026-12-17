@@ -2,7 +2,7 @@
 
 Ground control for swarms of ArduPilot quadcopters. It's a standalone replacement for Mission Planner's swarm screen, built so you can add your own mission types.
 
-It's a Python core engine with a browser UI. It connects to many drones over SiK radios, Wi-Fi bridges (such as the ESP32 DroneBridge) or the simulator, and shows them on one map. You plan work by area: swarmctl splits an area between the drones, or you plan a single drone by hand. It then uploads and verifies each drone's mission and geofence, launches them in sequence, and supervises them with Pause/Resume, RTL, Land and Kill.
+It's a Python core engine with a browser UI. It connects to many drones over SiK radios, Wi-Fi bridges (such as the ESP32 DroneBridge) or the simulator, and shows them on one map. You plan work by area: swarmctl splits an area between the drones, or you plan a single drone by hand. It then uploads and verifies each drone's mission, launches them in sequence, and supervises them with Pause/Resume, RTL, Land and Kill.
 
 > **Status: prototype.** Tested against fake drones and real ArduCopter 4.6.3 firmware in SITL. Not yet flown on hardware. Fly it in SITL first, keep an RC transmitter in hand for every drone, and follow your local rules for multi-drone operations.
 
@@ -55,7 +55,7 @@ Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim
    * Take-off: **Wait until clear** (default: each drone takes off once the one before is a set distance from its launch spot), **Fixed gap** (one every N seconds) or **Waves** (N together, then a pause).
    * Landing: **One at a time** (default: drones hold at their transit height and land in arrival order), **Lowest battery first** (same queue, emptiest first) or **As they finish**. A drone held in the queue lands on its own after a timeout if the laptop link is lost.
 
-The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. Use **Save draft** for a local copy under **Plans** even without connected drones. After assigning drones with a home or current position, use **Save plan** for server planning and separation checks. Choose **Write mission** and confirm the recipients. Each drone's row on the plan card shows its own step (sending mission 34/80, checking, sending fence, ✓ verified, or ✗ failed with the reason). A failed drone gets **Retry**, which re-sends only that drone; **Leave out failed** takes failed drones out of the plan so the rest can launch (their cells are not flown). Launch stays disabled until every drone is verified. Plans are grouped as *Running*, *Ready to launch*, *Saved* and *Completed*. On the map, a dotted line from each drone points to the waypoint it is flying to now.
+The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. Use **Save draft** for a local copy under **Plans** even without connected drones. After assigning drones with a home or current position, use **Save plan** for server planning and separation checks. Choose **Write mission** and confirm the recipients. Each drone's row on the plan card shows its own step (sending mission 34/80, checking, ✓ verified, or ✗ failed with the reason). A failed drone gets **Retry**, which re-sends only that drone; **Leave out failed** takes failed drones out of the plan so the rest can launch (their cells are not flown). Launch stays disabled until every drone is verified. Plans are grouped as *Running*, *Ready to launch*, *Saved* and *Completed*. On the map, a dotted line from each drone points to the waypoint it is flying to now.
 
 Before saving, the separation check flies every planned path in time, using the take-off and landing order, and flags any two drones that come within 10 m sideways and 4 m vertically. It takes about 2 ms for 5 drones, 13 ms for 24 and 160 ms for 100.
 
@@ -67,7 +67,7 @@ Survey speed defaults to 5 m/s; 2–5 m/s holds the lanes best. Tested with real
 
 Select a drone in the fleet list or on the map. If it is flying and holding (LOITER, GUIDED, BRAKE or POSHOLD), it glows and can be **dragged on the map**. Drop it and a box asks you to confirm, with the distance and an altitude you can change. On **Move**, the drone flies there in GUIDED, then goes back to the mode it was in (LOITER stays LOITER). Cancel puts the marker back. **Move…** in the drone panel does the same thing by clicking the map, which works on touch screens.
 
-**If a drone hits its fence** (as on real ArduCopter, checked in SITL 4.6.3): it switches to RTL once and leaves its plan. You can take it over at once. Pick a mode in its panel, or drag it, including straight out of RTL. ArduPilot then starts a "manual recovery" and obeys you, even while the drone is still outside. The fence only acts again on a new breach. A drag target outside the fence is refused, because ArduPilot ignores targets there, so drop it inside the dashed fence line (tick **Fences** on the map).
+**Geofences are the drone's own.** swarmctl doesn't write a geofence or change any `FENCE_*` parameter: set the fence you want on each drone in Mission Planner. The plan area does not fence a drone in, so a paused drone can be dragged outside it. The failsafe check in each drone's panel shows its fence settings. **If a drone hits its own fence** (as on real ArduCopter, checked in SITL 4.6.3): it takes its `FENCE_ACTION` (usually RTL) once and leaves its plan. You can take it over at once. Pick a mode in its panel, or drag it, including straight out of RTL. ArduPilot then starts a "manual recovery" and obeys you, even while the drone is still outside. The fence only acts again on a new breach. ArduPilot ignores guided targets outside its fence, so drop a drag target inside it.
 
 A drone flying a mission has to be paused first. Followers in a formation can't be dragged (move the leader). Moves are limited to 2 km, and switching modes on the RC cancels the move.
 
@@ -154,7 +154,7 @@ Set each bridge to **Wi-Fi client mode** on your field router, its serial protoc
 
 On connect, swarmctl asks each drone for exactly the telemetry it needs (position 4 Hz, status, GPS, speed, mission progress) and turns off chatty streams. This keeps each drone at about 1 KB/s, well inside a SiK radio's budget.
 
-**Parameters swarmctl changes when you upload a plan:** `FENCE_TYPE = 4` (polygon), `FENCE_ACTION = 1` (RTL or land on breach), `FENCE_ENABLE = 1`, and `RTL_ALT` set to the drone's own transit altitude, so drones return at separate heights.
+**Parameters swarmctl changes when you upload a plan:** only `RTL_ALT`, set to the drone's own transit altitude, so drones return at separate heights. Fence and failsafe parameters are never changed; swarmctl reads them and flags risky ones (drone panel → Failsafe settings).
 
 ## Flying a swarm by hand (Swarm tab)
 
@@ -207,7 +207,7 @@ What swarmctl adds over Mission Planner's formation:
 * **Pause** stops plans from advancing and puts drones in LOITER (or BRAKE without a good GPS fix). It remembers each drone's mode. Drones that haven't taken off yet are held on the ground.
 * **Resume** first checks each drone: link, GPS, battery ≥ 30 %, still holding. It resumes only the drones that pass and puts them back in their previous mode. ArduCopter continues the same mission item.
 * **Pilot or failsafe wins.** If a drone's mode changes and swarmctl didn't command it (RC switch, battery or fence failsafe), the drone is *excluded* from its plan. swarmctl never commands it again on its own.
-* **Every drone gets its own geofence:** its cell, plus its flight corridor, plus a margin, with every no-fly zone as an exclusion.
+* **No-fly zones are kept out of the planned paths.** They are not written to the drones as fences: each drone's own fence settings apply.
 * Every mode change is confirmed from the drone's heartbeat, not only from the command acknowledgement.
 * Pause, Resume, RTL and Land work on one drone, a group, the selected drones or the whole fleet (the *Command target* menu).
 

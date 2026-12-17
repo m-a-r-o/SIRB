@@ -69,7 +69,6 @@ class Server:
             "groups": self.core.groups,
             "links": self.core.link_health(),
             "layers_version": self.tasks.version,
-            "fences_enabled": self.tasks.fences_enabled,
             "progress": prog,
             "uploads": {L.id: self.tasks.upload_status(L.id) for L in self.tasks.layers.values() if L.id in self.tasks.uploads},
             "sim": self.sim.status() if self.sim else None,
@@ -205,11 +204,9 @@ class Server:
         if op == "check_failsafes":
             from . import failsafes
             return await failsafes.read(c, c.vehicles[int(r["sysid"])])
-        if op == "set_fences":
-            return await t.set_fences(bool(r["on"]))
         if op == "upload":
             only = r.get("only")
-            return await t.upload(r["layer_id"], r.get("fences", True), [int(x) for x in only] if only else None)
+            return await t.upload(r["layer_id"], [int(x) for x in only] if only else None)
         if op == "drop_failed":
             return t.drop_failed(r["layer_id"])
         if op == "launch":

@@ -69,7 +69,6 @@ $('basemap').onchange = (e) => { map.removeLayer(base); base = bases[e.target.va
 const gLayers = L.layerGroup().addTo(map), gDraft = L.layerGroup().addTo(map), gTrails = L.layerGroup().addTo(map),
       gHomes = L.layerGroup().addTo(map), gDrones = L.layerGroup().addTo(map), gClusters = L.layerGroup().addTo(map);
 const markers = {}, homes = {};
-$('showFences').onchange = drawLayers;
 $('showTrails').onchange = (e) => e.target.checked ? map.addLayer(gTrails) : map.removeLayer(gTrails);
 
 function droneIcon(v) {
@@ -667,20 +666,6 @@ $('confirmDlg').addEventListener('close', () => { const n = confirmNo; confirmNo
 
 /* ------------------------------------------------------------------ snapshot */
 let tick = 0;
-function syncFenceSwitch(on) {
-  S.fencesOn = on;
-  if (!$('useFences')._busy) $('useFences').checked = on;
-  $('fencesOffNote').hidden = on;
-}
-$('useFences').onchange = () => {
-  const box = $('useFences'), on = box.checked;
-  const apply = async () => { box._busy = true; box.disabled = true;
-    try { await call('set_fences', { on }); } finally { box._busy = false; box.disabled = false; } };
-  if (on) return apply();
-  box.checked = true;
-  confirmBox('Turn geofences off? Fences on linked drones are switched off now, and new missions are written without one. Drones can then be moved anywhere, including outside their plan areas.',
-    () => { box.checked = false; return apply(); }, 'Turn off');
-};
 function onSnapshot(m) {
   S.online=true;
   S.sim=m.sim;
@@ -691,7 +676,6 @@ function onSnapshot(m) {
   S.progress = m.progress;
   S.uploads = m.uploads || {};
   S.links = m.links;
-  syncFenceSwitch(m.fences_enabled !== false);
   renderHealth(m.links);
   renderFleet();
   renderScope();
@@ -1343,15 +1327,11 @@ function drawPlanPaths(L_, grp, isPreview) {
 }
 function drawLayers() {
   gLayers.clearLayers();
-  const fences = $('showFences').checked;
   for (const L_ of S.layers) {
     if (!L_.visible || L_.status === 'done') continue;
     L.polygon(L_.area, { color: cssv('--map-area'), weight: 1.5, dashArray: '5 6', fill: false, interactive: false }).addTo(gLayers);
     for (const nf of L_.nofly) L.polygon(nf, { color: cssv('--map-nofly'), weight: 2, fillOpacity: .25, interactive: false }).addTo(gLayers);
     drawPlanPaths(L_, gLayers, false);
-    if (fences) for (const f of Object.values(L_.fences)) {
-      L.polygon(f.inclusion, { color: cssv('--map-fence'), weight: 1, dashArray: '2 4', fill: false, interactive: false }).addTo(gLayers);
-    }
   }
   drawTargets();
 }
@@ -1427,7 +1407,7 @@ function launchConfirmText(L_) {
   const inAir = air.length ? ` ${air.map(id=>'#'+id).join(', ')} ${air.length===1?'is':'are'} already flying: ${air.length===1?'it switches':'they switch'} to AUTO and start${air.length===1?'s':''} from item 1 where ${air.length===1?'it is':'they are'}.` : '';
   return `Launch '${L_.name}': ${who}${how} and fly ${n === 1 ? 'its mission' : 'their missions'}.${n > 1 ? land : ''}${inAir} The area must be clear.`;
 }
-const UP_TXT = { queued: 'waiting', mission: 'sending mission', readback: 'checking', fence: 'sending fence',
+const UP_TXT = { queued: 'waiting', mission: 'sending mission', readback: 'checking',
                  params: 'setting parameters', verified: '✓ verified', failed: '✗ failed' };
 function uploadInfo(L_) {
   const st = (S.uploads || {})[L_.id] || {};
@@ -1446,7 +1426,7 @@ function updateUploads() {
       const x = u.st[id];
       let html = '';
       if (show && x) {
-        const n = x.of && ['mission', 'readback', 'fence'].includes(x.step) ? ` ${x.n}/${x.of}` : '';
+        const n = x.of && ['mission', 'readback'].includes(x.step) ? ` ${x.n}/${x.of}` : '';
         html = `<span class="upst ${x.step}" ${x.error ? `data-tip="Write failed|${esc(x.error)}"` : ''}>${UP_TXT[x.step] || x.step}${n}${x.error ? ': ' + esc(x.error) : ''}</span>`;
         if (x.step === 'failed' && !u.busy) html += ` <button class="sm" data-l="${L_.id}" data-a="retry" data-id="${id}">Retry</button>`;
       }
@@ -1485,8 +1465,8 @@ $('layers').addEventListener('click', async (e) => {
   if (a === 'zoom') map.fitBounds(L.latLngBounds(L_.area).pad(.15));
   else if (a === 'vis') call('set_visible', { layer_id: L_.id, visible: !L_.visible });
   else if (a === 'delete') confirmBox(`Delete plan '${L_.name}'?`, () => call('delete_layer', { layer_id: L_.id }), 'Delete');
-  else if (a === 'upload') confirmBox('Write '+L_.name+(S.fencesOn===false?' (no fences: geofences are off)':' and fences')+' to '+L_.drones.map(id=>'#'+id).join(', ')+'? This replaces the mission on each drone. Launch is separate. Drones in the air can be written to unless they are flying a mission in AUTO'+(S.fencesOn===false?'.':', and they must be inside the new fence.'), async () => { b.disabled = true; b.textContent = 'Writing…'; await call('upload', { layer_id: L_.id, fences: true }); b.disabled=false; updateUploads(); },'Write mission');
-  else if (a === 'retry') { b.disabled = true; await call('upload', { layer_id: L_.id, fences: true, only: [+b.dataset.id] }); }
+  else if (a === 'upload') confirmBox('Write '+L_.name+' to '+L_.drones.map(id=>'#'+id).join(', ')+'? This replaces the mission on each drone. Launch is separate. Drones in the air can be written to unless they are flying a mission in AUTO. No geofence is written: each drone keeps its own fence settings.', async () => { b.disabled = true; b.textContent = 'Writing…'; await call('upload', { layer_id: L_.id }); b.disabled=false; updateUploads(); },'Write mission');
+  else if (a === 'retry') { b.disabled = true; await call('upload', { layer_id: L_.id, only: [+b.dataset.id] }); }
   else if (a === 'dropfail') {
     const u = uploadInfo(L_);
     confirmBox(`Leave ${u.failed.map(id => S.byId[id]?.name || 'Drone ' + id).join(', ')} out of '${L_.name}'? `

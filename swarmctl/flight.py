@@ -29,7 +29,6 @@ class Flight:
         self.core, self.behaviors = core, behaviors
         self.moves: dict[int, dict] = {}     # sysid -> relocation in progress (for the map)
         self.taking_off: dict[int, asyncio.Task] = {}
-        self.fence_of = None                 # sysid -> fence uploaded to it (TaskEngine.fence_of)
 
     def _busy(self, v) -> str:
         if v.paused:
@@ -148,9 +147,6 @@ class Flight:
             else:
                 if self._busy(v) or s in self.moves or math.hypot(v.vx, v.vy) > 0.5 or abs(v.vz) > 0.5:
                     raise ValueError(f"Wait for #{s} to hover in GUIDED, clear of active missions")
-                fence = self.fence_of(s) if self.fence_of else None
-                if fence and _outside_fence(fence, v.lat, v.lon):
-                    raise ValueError(f"#{s} is outside its fence")
                 height, floor = targets[s], 2
             if not floor <= height <= MAX_TAKEOFF_ALT:
                 raise ValueError(f"#{s} target must be {floor:g} to {MAX_TAKEOFF_ALT:g} m above home")
@@ -261,10 +257,6 @@ class Flight:
         alt = float(alt) if alt not in (None, "") else max(v.alt, 2.0)
         if not 2 <= alt <= 120:
             raise ValueError("Altitude must be 2–120 m")
-        fence = self.fence_of(sysid) if self.fence_of else None
-        if fence and _outside_fence(fence, lat, lon):
-            raise ValueError("That point is outside this drone's fence, and ArduPilot refuses targets there. "
-                             "Drop it inside the fence (turn on Fences on the map to see it).")
         # mode to return to on arrival: the mode it was holding in (after an RTL it holds in LOITER)
         back = None if v.mode == GUIDED else (LOITER if v.mode == RTL else v.mode)
         if back is not None and not await c.set_mode(sysid, GUIDED):
@@ -299,15 +291,6 @@ class Flight:
 
     def moves_status(self) -> dict:
         return {str(s): {k: m[k] for k in ("lat", "lon", "alt", "back")} for s, m in self.moves.items()}
-
-
-def _outside_fence(fence: dict, lat: float, lon: float) -> bool:
-    from shapely.geometry import Point, Polygon
-    p = Point(lon, lat)
-    inc = fence.get("inclusion") or []
-    if len(inc) >= 3 and not Polygon([(q[1], q[0]) for q in inc]).contains(p):
-        return True
-    return any(len(ex) >= 3 and Polygon([(q[1], q[0]) for q in ex]).contains(p) for ex in fence.get("exclusions", []))
 
 
 __all__ = ["Flight", "MODES"]

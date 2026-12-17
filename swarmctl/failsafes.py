@@ -10,7 +10,8 @@ from __future__ import annotations
 import time
 
 PARAMS = ["FS_THR_ENABLE", "FS_GCS_ENABLE", "BATT_FS_LOW_ACT", "BATT_FS_CRT_ACT",
-          "BATT_LOW_VOLT", "BATT_CRT_VOLT", "BATT_LOW_MAH", "BATT_CRT_MAH", "THR_DZ"]
+          "BATT_LOW_VOLT", "BATT_CRT_VOLT", "BATT_LOW_MAH", "BATT_CRT_MAH", "THR_DZ",
+          "FENCE_ENABLE", "FENCE_TYPE", "FENCE_ACTION", "FENCE_ALT_MAX", "FENCE_RADIUS"]
 
 # FS_THR_ENABLE (RC transmitter lost)
 RC_ACTIONS = {0: "nothing", 1: "RTL", 2: "continue the mission in AUTO, otherwise RTL", 3: "land",
@@ -23,6 +24,25 @@ GCS_ACTIONS = {0: "nothing", 1: "RTL", 2: "continue the mission in AUTO, otherwi
 BATT_ACTIONS = {0: "nothing", 1: "land", 2: "RTL", 3: "SmartRTL, otherwise RTL", 4: "SmartRTL, otherwise land",
                 5: "TERMINATE (motors stop, the drone falls)", 6: "land sequence, otherwise RTL",
                 7: "brake, otherwise land"}
+
+
+# FENCE_ACTION (the drone's own geofence: swarmctl never writes or changes it)
+FENCE_ACTIONS = {0: "report only (no action)", 1: "RTL, otherwise land", 2: "land", 3: "SmartRTL, otherwise RTL",
+                 4: "brake, otherwise land", 5: "SmartRTL, otherwise land"}
+
+
+def _fence_kinds(p) -> str:
+    t = int(p.get("FENCE_TYPE") or 0)
+    kinds = []
+    if t & 1:
+        kinds.append(f"max altitude {p['FENCE_ALT_MAX']:g} m" if p.get("FENCE_ALT_MAX") is not None else "max altitude")
+    if t & 2:
+        kinds.append(f"circle {p['FENCE_RADIUS']:g} m round home" if p.get("FENCE_RADIUS") is not None else "circle")
+    if t & 4:
+        kinds.append("polygon (as loaded on the drone)")
+    if t & 8:
+        kinds.append("min altitude")
+    return ", ".join(kinds) or "no fence type selected"
 
 
 def _act(table, value):
@@ -87,6 +107,17 @@ def assess(p: dict, cells: int | None = None) -> list[dict]:
         add("THR_DZ", "check", f"Throttle mid-stick band is narrow ({v:g}): hard to hold altitude when a pilot takes over")
     else:
         add("THR_DZ", "ok", f"Throttle mid-stick band {v:g}: center the throttle before taking over in LOITER")
+
+    v = p.get("FENCE_ENABLE")
+    if v is None:
+        add("FENCE_ENABLE", "check", "Drone geofence: no reply from the drone")
+    elif int(v) == 0:
+        add("FENCE_ENABLE", "check", "Drone geofence is off (swarmctl doesn't set one: use Mission Planner)")
+    else:
+        a = p.get("FENCE_ACTION")
+        on_breach = _act(FENCE_ACTIONS, a) if a is not None else "unknown action"
+        add("FENCE_ENABLE", "check" if a is not None and int(a) == 0 else "ok",
+            f"Drone geofence on: {_fence_kinds(p)}. On breach: {on_breach}")
     return out
 
 

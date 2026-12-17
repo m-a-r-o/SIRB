@@ -169,7 +169,6 @@ async def test_fence_breach_then_operator_takes_over():
         ring = [offset_ll(*home, n, e) for n, e in [(40, -40), (40, 40), (-40, 40), (-40, -40)]]
         c.mission[1] = [mavlink.MAVLink_mission_item_int_message(1, 1, i, 0, 5001, 0, 0, 4, 0, 0, 0, int(p[0] * 1e7),
                                                                  int(p[1] * 1e7), 0, 1) for i, p in enumerate(ring)]
-        flight.fence_of = lambda s: {"inclusion": ring, "exclusions": []}
         core.goto(1, *offset_ll(*home, 70, 0), 10)                 # fence still off: fly out
         assert await wait_for(lambda: distance_m(*home, v.lat, v.lon) > 68, 30)
         c.params["FENCE_ENABLE"] = 1                               # now it is outside: a breach
@@ -179,8 +178,6 @@ async def test_fence_breach_then_operator_takes_over():
         assert await core.set_mode(1, LOITER)                      # the operator takes over
         await asyncio.sleep(12)                                    # past the 10 s recovery window, still outside
         assert v.mode_name == "LOITER" and distance_m(*home, v.lat, v.lon) > 40
-        with pytest.raises(ValueError, match="outside this drone's fence"):
-            await flight.relocate(1, *offset_ll(*home, 80, 0), 10)
         tgt = offset_ll(*home, 20, 10)
         r = await flight.relocate(1, *tgt, 12)                     # drag it back inside
         assert r["back_to"] == "LOITER"

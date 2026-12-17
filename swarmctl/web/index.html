@@ -103,7 +103,6 @@
         <option value="osm">Street map</option>
         <option value="none">No map (offline)</option>
       </select>
-      <label data-tip="Fences|Show the geofence uploaded to each drone. The autopilot keeps the drone inside it even if the laptop link drops."><input type="checkbox" id="showFences"> Fences</label>
       <label><input type="checkbox" id="showTrails" checked data-tip="Map symbols|Orange shows heading. Black shows GPS track while moving. Trails show past positions."> Trails</label>
     </div>
   </section>
@@ -117,8 +116,6 @@
     </div>
 
     <div id="tab-layers" class="tabbody">
-      <label class="fenceSwitch" data-tip="Geofences|On: each drone gets its plan area as a fence and can't be moved outside it (on a breach it returns home). Off: no fence is written and fences already on linked drones are switched off now, so you can drag a drone anywhere. Starts on each time swarmctl opens."><input type="checkbox" id="useFences" checked> Use geofences on drones</label>
-      <p id="fencesOffNote" class="hint warn" hidden>Geofences are off. Drones can be moved outside their plan areas. Keep them in sight.</p>
       <div id="savedDrafts"></div><div id="layers"><p class="muted">No plans yet. Open <b>New plan</b> to draw one.</p></div>
     </div>
 
@@ -136,7 +133,7 @@
       <section class="step"><h4><span class="n">1</span> Area</h4>
         <div class="row">
           <button id="drawArea" class="sm" data-tip="Draw area|Click the map to add corners. Finish with Enter, a double-click, or by clicking the first corner.">Draw area</button>
-          <button id="drawNofly" class="sm" data-tip="No-fly zone|Drones keep out of it, with a safety margin. Their fence keeps them out even if the laptop link drops.">Add no-fly zone</button>
+          <button id="drawNofly" class="sm" data-tip="No-fly zone|Planned paths keep out of it, with a safety margin. It is not written to the drones: only their own fence settings apply if the laptop link drops.">Add no-fly zone</button>
           <button id="clearDraw" class="sm ghost" data-tip="Clear all|Removes every shape in this draft.">Clear all</button>
         </div>
         <div id="shapeList"></div>

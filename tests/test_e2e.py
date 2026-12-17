@@ -90,7 +90,8 @@ async def test_full_mission_with_pause_resume_and_override():
         res = await tasks.upload(L.id)
         assert all(r == "ok" for r in res.values()), res
         assert L.status == "uploaded"
-        assert all(c.params["FENCE_ENABLE"] == 1 for c in copters)
+        # no geofence is written and the drones' own fence settings are left alone
+        assert all(c.params["FENCE_ENABLE"] == 0 and not c.mission.get(1) for c in copters)
         assert len({c.params["RTL_ALT"] for c in copters}) == 5     # separate RTL altitudes
 
         await tasks.launch(L.id, stagger_s=0.5)

@@ -275,7 +275,7 @@ details#moreSet summary { cursor: pointer; font-size: 13px; color: var(--accent)
 .upst.verified { color: var(--ok-ink); }
 :root[data-theme=light] .upst.verified { color: var(--accent); }
 .upst.failed { color: var(--danger); font-weight: 600; }
-.upst.mission, .upst.readback, .upst.fence, .upst.params { color: var(--accent); }
+.upst.mission, .upst.readback, .upst.params { color: var(--accent); }
 .dl .d .up button { padding: 1px 8px; font-size: 11.5px; }
 
 /* ---- link health strip (always visible, under the top bar) ---- */
@@ -380,8 +380,6 @@ details.psec[data-sec="running"] > summary { color: var(--accent); }
 #messageList small { display:block; color:var(--muted); margin-bottom:2px }
 #messageList article.issue { border-left:3px solid var(--bad,#d65b44); padding-left:13px }
 
-.fenceSwitch { display:flex; align-items:center; gap:6px; padding:8px 12px 2px; font-size:13px }
-#fencesOffNote { margin:2px 12px 6px; color:var(--pause-bg) }
 
 /* failsafe settings check */
 .failsafes { margin-top:10px; border-top:1px solid var(--line); padding-top:8px }
