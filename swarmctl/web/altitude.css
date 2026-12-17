@@ -1,0 +1,19 @@
+#altToggle {display:inline-flex; align-items:center; vertical-align:middle; margin:0 6px 0 -5px; padding:4px 6px; background:var(--panel); color:var(--ink); border-radius:5px}
+#altToggle[aria-expanded=true] {color:var(--accent)}
+#altProfile {position:absolute; z-index:1001; right:8px; bottom:39px; width:min(460px,calc(100% - 16px)); box-sizing:border-box; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--panel); box-shadow:0 4px 20px #0003; max-height:calc(100% - 48px); overflow:auto; font-size:13px}
+#altProfile .row, #heightEditor .row {justify-content:space-between; gap:6px}
+#profileAxis {font-size:12px; padding:5px; margin-left:auto}
+#elevPlot {display:block; width:100%; margin:5px 0}
+#elevPlot text,.heightDiagram text {font:12px system-ui;fill:var(--ink)}
+#elevLegend {display:flex; gap:5px 12px; flex-wrap:wrap; max-height:78px; overflow:auto}
+#elevGap {margin:8px 0; font-size:12px; font-weight:600}
+#altProfile .hint {margin:4px 0}
+#heightEditor {max-height:88vh;overflow:auto;max-width:440px}
+#heightEditor input,#swLayout #fmStep {width:74px}
+#heightRows label {padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+#heightError {color:var(--danger)}
+.heightDiagram {overflow-x:auto;background:var(--panel2);border-radius:8px;margin:8px 0;padding:4px}
+.heightDiagram svg {display:block;width:100%;user-select:none}
+.heightDiagram [data-lift] {cursor:ns-resize;touch-action:none}
+.heightDiagram [data-lift]:focus circle,.heightDiagram [data-lift]:hover circle {stroke-width:3}
+#swLayout .row:has(#levelSlots),#swLayout .row:has(#fmStep){justify-content:space-between;margin:7px 0}

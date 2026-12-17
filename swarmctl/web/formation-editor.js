@@ -12,7 +12,7 @@ let priorRoles = null;
 const list = a => [...new Set(a)].sort((x,y) => x-y);
 const name = id => S.byId[id]?.name || 'Drone ' + id;
 const label = id => name(id) + ' (#' + id + ')';
-const flying = v => v?.alt > 1 || (v?.armed && v?.alt > .3);
+const flying = v => v?.flight_state === 'Flying';
 const sim = id => (S.sim?.sysids || []).includes(id);
 const route = createFormationRoute({S, $, map, moveLL, setTool, changed:()=>{ invalidate(); render(); }});
 const kind = id => sim(id) ? 'Simulator' : 'Connected fleet';
@@ -147,7 +147,11 @@ function preset() {
 }
 function changePreset(k) {
   const old = saveLayout();
-  const update=()=>{ previous=old; $('fmShape').value=k; preset(); invalidate(); render(); };
+  const update=()=>{
+    previous=old; $('fmShape').value=k; preset();
+    for(const id of FM.followers) if(old.offsets[id]) FM.offsets[id][2]=old.offsets[id][2];
+    invalidate(); render();
+  };
   if (old.shape==='custom') confirmBox('Replace custom positions with this preset?',update,'Replace positions');
   else update();
 }
@@ -158,10 +162,19 @@ $('swResetShape').onclick=()=>changePreset('v');
 $('swUndo').onclick=()=>{ if(previous){ const l=previous; previous=null; restore(l); } };
 for(const id of ['fmSpacing','fmStep']) {
   $(id).onfocus=()=>{ previous=saveLayout(); };
-  $(id).oninput=()=>{ invalidate(); if (validLayout()) preset(); render(); };
+  $(id).oninput=()=>{ invalidate();
+    if (validLayout()) {
+      if (id==='fmStep') [...FM.followers].forEach((s,i)=>{ FM.offsets[s][2]=+((i+1)*+$('fmStep').value).toFixed(2); });
+      else {
+        const old=FM.offsets;
+        preset();
+        for (const s of FM.followers) FM.offsets[s][2]=old[s][2];
+      }
+    }
+    render(); };
 }
 function validLayout() {
-  return ['fmSpacing','fmStep'].every(id=>$(id).value!=='' && $(id).validity.valid);
+  return $('fmSpacing').value!=='' && $('fmSpacing').validity.valid && $('fmStep').validity.valid;
 }
 $('swExpand').onclick=()=>{
   $('swCanvas').append($('fmSvg')); $('swLarge').showModal();
@@ -179,9 +192,24 @@ $('fmCapture').onclick = async () => {
   }
   render();
 };
+const drawHeights=heightDiagram($('setupHeights'),color,()=>{ previous=saveLayout(); },(id,z)=>{
+  if (!FM.offsets[id]) return;
+  FM.offsets[id][2]=z;
+  const fol=[...FM.followers], first=FM.offsets[fol[0]][2];
+  $('fmStep').value=fol.every((id,i)=>Math.abs(FM.offsets[id][2]-(i+1)*first)<.001) && first ? first : '';
+  invalidate(); render();
+});
+$('levelSlots').onclick=()=>{
+  previous=saveLayout();
+  for(const id of FM.followers) FM.offsets[id][2]=0;
+  $('fmStep').value='';invalidate();render();
+};
 function layout() {
   displayed=$('fmShape').value;
-  $('fmStep').disabled=$('fmSpacing').disabled=displayed==='custom';
+  $('fmSpacing').disabled=displayed==='custom';
+  $('fmStep').placeholder=[...FM.followers].some(s=>FM.offsets[s]?.[2])?'Custom':'Level';
+  drawHeights([{id:FM.leader,z:0,fixed:true},...[...FM.followers].map(id=>({id,z:FM.offsets[id]?.[2]||0}))]);
+  $('stepExample').textContent='Drag a follower vertically or use arrow keys. Heights are offsets from the leader in metres.';
   $('swUndo').disabled=!previous;
   document.querySelectorAll('[data-form]').forEach(b=>{
     b.classList.toggle('on',b.dataset.form===displayed);
@@ -196,7 +224,7 @@ function layout() {
   $('swChanges').textContent=changes || +$('fmStep').value ? '· modified' : '';
 }
 function shapeLabel() { return $('fmShape').selectedOptions[0]?.textContent || 'Formation'; }
-$('swDefaults').onclick=()=>{ renderBehParams(); if(displayed!=='custom'){ $('fmStep').value=0; preset(); } invalidate(); render(); };
+$('swDefaults').onclick=()=>{ renderBehParams(); if(displayed!=='custom'){ $('fmStep').value=''; preset(); } invalidate(); render(); };
 $('behParams').oninput=()=>{ invalidate(); render(); };
 $('behKind').onchange=()=>{ renderBehParams(); invalidate(); render(); };
 
@@ -308,12 +336,12 @@ function summary(q) {
   return `<b>${esc(shapeLabel())} · ${ids.length} drones</b>
     ${q.route ? '<p>'+route.summary(q.route)+' · North fixed<br>Starts after forming up. Holds at the end.</p>' : ''}
     <p class="hint">${esc(kind(q.leader))} · ${esc(q.kind)}${displayed==='custom'?'':' · '+esc($('fmSpacing').value)+' m spacing'}</p>
-    ${row(q.leader,'Leader')}${q.followers.map(s=>row(s,'Follower')).join('')}`;
+    ${row(q.leader,'Leader')}${q.followers.map(s=>row(s,'Follower '+(q.offsets[s][2]===0?' / level':(q.offsets[s][2]>0?'+':'')+q.offsets[s][2]+' m'))).join('')}`;
 }
 function fingerprint() {
   return JSON.stringify([revision,behRequest(),ids.map(id=>{
     const v=S.byId[id];
-    return [id,v?.name,v?.group,sim(id),v?.connected,v?.gps_fix>=3,v?.lat!=null,flying(v),v?.paused,
+    return [id,v?.name,v?.group,sim(id),v?.connected,v?.gps_fix>=3,v?.lat!=null,v?.flight_state,v?.paused,
       v?.mode,v?.task,v?.task_state,v?.behavior,runs().find(r=>participants(r).includes(id))?.id];
   })]);
 }
@@ -326,6 +354,13 @@ function memberError() {
 }
 function needsReview() {
   if(route.error()) return route.error();
+  const leader=S.byId[FM.leader], min=+behParams().min_alt || 2;
+  if(leader && flying(leader)) {
+    for(const id of FM.followers) {
+      const z=leader.alt+(FM.offsets[id]?.[2]||0);
+      if(z<min || z>120) return 'Adjust #'+id+' to stay between '+min+' and 120 m above home.';
+    }
+  }
   if(!validLayout()) return 'Enter spacing of at least 3 m and a height step.';
   if ([...$('behParams').querySelectorAll('input[type=number]')].some(i=>!i.validity.valid || i.value===''))
     return 'Review the numbers under Advanced settings.';
@@ -350,7 +385,7 @@ function showEditor() {
   if(step===3) {
     setHtml($('swReviewList'),summary(behRequest()));
     const grounded=(route.value()?ids:[...FM.followers]).filter(s=>!flying(S.byId[s]));
-    const checkList=report.length?report:grounded.length?['Still on the ground · '+grounded.map(name).join(', ')]:[];
+    const checkList=report.length?report:grounded.length?['Flight not confirmed · '+grounded.map(name).join(', ')]:[];
     setHtml($('swIssues'),checkList.map(s=>`<div>${esc(s)}</div>`).join(''));
     $('swPrepare').hidden=!grounded.length && !(route.value() && S.byId[FM.leader]?.mode!=='GUIDED');
   }
@@ -427,6 +462,7 @@ function showRuns() {
       <strong class="routeState"></strong>
       <div class="row">
         <button class="danger sm" data-stop="${esc(r.id)}">Stop formation</button>
+        <button class="sm" data-altitude="${esc(r.id)}">Altitude</button>
         <button class="sm" data-lead="${esc(r.id)}">Fly leader here…</button>
       </div>
       <div class="sw-stats"></div>
@@ -459,6 +495,7 @@ function showRuns() {
 }
 $('behRuns').onclick=async e=>{
   const b=e.target.closest('button'); if(!b) return;
+  if (b.dataset.altitude) return;
   const id=b.dataset.stop||b.dataset.lead, run=runs().find(r=>r.id===id);
   if(!run) return;
   if(b.dataset.lead) {
@@ -481,7 +518,7 @@ $('swNew').onclick=()=>{
   const fresh=()=>{
     route.reset();
     $('fmSpacing').value=8;
-    $('fmStep').value=0;
+    $('fmStep').value='';
     $('fmShape').value='v';
     $('swPicker').hidden=true;
     $('swFind').value='';

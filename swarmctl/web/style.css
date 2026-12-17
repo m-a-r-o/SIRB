@@ -368,3 +368,14 @@ details.psec[data-sec="running"] > summary { color: var(--accent); }
 .drone-icon.estimate svg { opacity:.55 }
 .drone-icon.estimate .drone-label { border:1px dashed white; background:#684715; color:white }
 @media(max-height:650px) { #station { position:static } }
+
+.messageLink { font:inherit; color:var(--accent); background:transparent; border:none; padding:0; text-decoration:underline; text-underline-offset:3px }
+.messageLink.warn {color:var(--danger)}
+#stationMessages { font-size:12px; justify-self:start }
+#vehicleMessages[open] { display:flex; flex-direction:column; max-width:460px; max-height:min(70dvh,520px); padding:0; overflow:hidden; box-sizing:border-box }
+#vehicleMessages header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px 6px; overflow-wrap:anywhere; flex:none }
+#messageStatus { padding:4px 16px 10px; margin:0 }
+#messageList { min-height:0; overflow:auto; overscroll-behavior:contain; font-size:13px; line-height:1.5; overflow-wrap:anywhere }
+#messageList article { border-top:1px solid var(--line); padding:10px 16px; white-space:pre-wrap }
+#messageList small { display:block; color:var(--muted); margin-bottom:2px }
+#messageList article.issue { border-left:3px solid var(--bad,#d65b44); padding-left:13px }

@@ -54,6 +54,10 @@ class Vehicle:
     # telemetry
     mode: int | None = None
     armed: bool = False
+    landed_state: int = 0
+    landed_time: float = 0
+    accuracy_m: float | None = None
+    prearm_time: float = 0
     system_status: int = 0
     lat: float | None = None
     lon: float | None = None
@@ -102,9 +106,38 @@ class Vehicle:
         return time.monotonic() - self.last_heard < 3.0
 
     @property
+    def flight_state(self) -> str:
+        now = time.monotonic()
+        if not self.connected:
+            return "Disconnected"
+        if not self.last_heartbeat or now - self.last_heartbeat > 4 or not self.landed_time or now - self.landed_time > 3:
+            return "State unknown"
+        # MAV_LANDED_STATE. Disarm alone never proves touchdown.
+        if self.landed_state == 1:
+            return "Armed" if self.armed else "Grounded"
+        if self.armed:
+            return {2: "Flying", 3: "Taking off", 4: "Landing"}.get(self.landed_state, "State unknown")
+        return "State unknown"
+
+    @property
     def airborne(self) -> bool:
-        # don't rely on the armed flag alone: it comes from a 1 Hz heartbeat and can lag a take-off
-        return self.alt > 1.0 or (self.armed and self.alt > 0.3)
+        return self.flight_state in ("Flying", "Taking off", "Landing")
+
+    @property
+    def grounded(self) -> bool:
+        return self.flight_state in ("Grounded", "Armed")
+
+    def launch_problem(self):
+        if reason := self.position_problem():
+            return reason
+        if not self.grounded:
+            return "already flying" if self.airborne else "Waiting for confirmed ground state"
+        if not self.armed:
+            if self.prearm_ok is False:
+                return "pre-arm checks failing"
+            if not self.prearm_ok or time.monotonic() - self.prearm_time > 5:
+                return "Waiting for pre-arm checks"
+        return ""
 
     @property
     def mode_name(self) -> str:
@@ -126,12 +159,19 @@ class Vehicle:
 
     def to_dict(self) -> dict:
         now = time.monotonic()
+        recent = next((text for ts, _, text in reversed(self.texts)
+                       if now - ts < 45 and text.lower().startswith("prearm:")), "")
         return {
+            "prearm_reason": recent if self.connected and self.prearm_ok is False and not self.armed else "",
             "sysid": self.sysid, "name": self.name or f"Drone {self.sysid}", "group": self.group,
             "profile": self.profile, "mode": self.mode_name, "armed": self.armed,
-            "lat": self.lat, "lon": self.lon, "alt": round(self.alt, 1), "heading": round(self.heading),
+            "lat": self.lat, "lon": self.lon, "amsl": round(self.amsl, 1) if self.pos_time else None, "alt": round(self.alt, 1), "heading": round(self.heading),
             "groundspeed": round(self.groundspeed, 1), "battery": self.battery_pct,
             "voltage": round(self.voltage, 2) if self.voltage else None, "gps_fix": self.gps_fix, "prearm_ok": self.prearm_ok, "sats": self.sats,
+            "flight_state": self.flight_state,
+            "armed_known": self.connected and bool(self.last_heartbeat) and now - self.last_heartbeat <= 4,
+            "accuracy_m": self.accuracy_m if self.connected and self.raw_position and now - self.gps_time <= 5 else None,
+            "message_version": self.texts[-1][0] if self.texts else 0,
             "position_problem": self.position_problem(),
             "heading_valid": self.heading_valid and self.connected and bool(self.pos_time) and now - self.pos_time <= 3,
             "gps_track": self.gps_track if self.connected and now - self.gps_time <= 2 else None,

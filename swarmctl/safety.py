@@ -78,6 +78,8 @@ class Safety:
             why.append(v.excluded)
         if not v.connected:
             why.append("no link")
+        if not (v.grounded or v.airborne):
+            why.append("flight state unknown")
         if v.gps_fix < 3:
             why.append("GPS fix lost")
         if v.battery_pct is not None and v.battery_pct < RESUME_MIN_BATTERY and v.airborne:

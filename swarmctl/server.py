@@ -142,6 +142,11 @@ class Server:
         c, s, t = self.core, self.safety, self.tasks
         if op in ("pause", "land", "rtl", "disarm") and self.flight:
             self.flight.cancel_takeoffs(c.scope_ids(r.get("scope")))
+        if op == "vehicle_messages":
+            v = c.vehicles[int(r["sysid"])]
+            epoch = time.time() - time.monotonic()
+            return [{"time": epoch + ts, "severity": severity, "text": text}
+                    for ts, severity, text in reversed(v.texts)]
         if op == "pause":
             return await s.pause(r.get("scope"))
         if op == "resume_report":
@@ -226,6 +231,12 @@ class Server:
             return await self.conns.add_bridge(r["ip"])
         # ---- hands-on flight
         f = self.flight
+        if op == "altitudes":
+            targets = {int(k): v for k, v in r["targets"].items()}
+            simulated = set(self.sim.sysids if self.sim else [])
+            if any((s in simulated) != r.get("simulation") for s in targets):
+                raise ValueError("Review the selection. Use simulated or live drones separately.")
+            return f.set_altitudes(targets, r.get("run"), r.get("revision"))
         if op == "takeoff":
             ids = set(self.core.scope_ids(r.get("scope")))
             simulated = ids.intersection(self.sim.sysids if self.sim else [])
@@ -268,6 +279,15 @@ class Server:
                 problems.append("The simulation changed. Review the formation.")
             if not problems:
                 problems = b.check(r["kind"], leader, followers, offsets)
+            if not problems and leader in c.vehicles and r["kind"] == "Formation (ground-driven)":
+                ref = c.vehicles[leader]
+                minimum = float(r.get("params", {}).get("min_alt", 5))
+                for sid in ids:
+                    if reason := c.vehicles[sid].position_problem():
+                        problems.append(f"#{sid} - {reason}")
+                for sid, (_, _, up) in offsets.items():
+                    if ref.airborne and not minimum <= ref.alt + up <= 120:
+                        problems.append(f"#{sid} needs a height between {minimum:g} and 120 m above home")
             route = r.get("route")
             if route is not None:
                 issue = validate_route(self.sim, ids, leader, r["kind"], route)

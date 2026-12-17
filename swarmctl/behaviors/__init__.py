@@ -136,6 +136,7 @@ class BehaviorRun:
         self.offsets = offsets
         self.state = "starting"
         self.reason = ""
+        self.altitude_revision = 0
         self.route = None
         self.started = time.monotonic()
         self.time = 0.0                       # behavior time: frozen while the whole run is paused
@@ -234,6 +235,7 @@ class BehaviorRun:
             fl.append({"sysid": s, "state": st, "reason": self.dropped.get(s, ""), "error_m": err,
                        "target": list(t) if t else None, "offset": list(self.offsets.get(s, (0, 0, 0)))})
         return {"id": self.id, "kind": self.behavior.name, "leader": self.leader_id, "state": self.state,
+                "altitude_revision": self.altitude_revision,
                 "route": self.route if self.state == "running" else None,
                 "reason": self.reason, "params": self.behavior.values(), "followers": fl,
                 "running_s": round(time.monotonic() - self.started)}
@@ -293,8 +295,8 @@ class BehaviorEngine:
             if v is None or not v.connected:
                 why.append(f"{n}: no link")
                 continue
-            if not v.airborne:
-                why.append(f"{n}: not flying (take it off first)")
+            if v.flight_state != "Flying":
+                why.append(f"{n}: not flying ({v.flight_state})")
             if v.gps_fix < 3:
                 why.append(f"{n}: no GPS fix")
             if v.task and v.task_state in ("taking_off", "executing", "returning"):
@@ -500,7 +502,7 @@ class BehaviorEngine:
                         run.drop(s, v.excluded)
                     elif not v.paused and v.mode in (RTL, LAND):
                         run.drop(s, f"in {v.mode_name}")
-                    elif not v.armed and not v.airborne:
+                    elif v.flight_state == "Grounded":
                         run.drop(s, "landed / disarmed")
                 if not [s for s in run.member_ids if s not in run.dropped]:
                     await self._finish(run, "stopped", "no followers left", hold=False)
@@ -524,7 +526,7 @@ class BehaviorEngine:
         now = time.monotonic()
         if L is not None and L.airborne:
             run.leader_was_airborne = True
-        if L is not None and run.leader_was_airborne and not L.airborne and not L.armed:
+        if L is not None and run.leader_was_airborne and L.flight_state == "Grounded":
             await self._finish(run, "stopped", "leader landed")
             return False
         fresh = L is not None and L.connected and L.lat is not None and now - L.pos_time < LEADER_STALE_S

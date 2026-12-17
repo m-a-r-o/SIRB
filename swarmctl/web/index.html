@@ -11,6 +11,7 @@
 <title>swarmctl</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="altitude.css">
 <link rel="stylesheet" href="first-formation.css">
 <link rel="stylesheet" href="formation-editor.css">
 </head>
@@ -60,9 +61,10 @@
     </details>
     <div id="detail" hidden></div>
     <section id="station" aria-label="Command station">
-      <div class="row"><strong>Command station</strong><button class="sm" id="locate">Locate</button></div>
+      <div class="row"><strong>Command station</strong><button class="sm" id="changeAltitude">Altitude</button><button class="sm" id="locate">Locate</button></div>
       <select id="stationScope" aria-label="Command recipients"></select>
       <div id="readiness" class="hint"></div>
+      <button id="stationMessages" class="messageLink" hidden>View drone messages</button>
               <div class="row"><label class="inl">Take off to <input id="toAlt" type="number" min="2" max="120" value="10" style="width:64px"> m</label>
         <button id="btnTakeoff" class="primary sm" data-tip="Take off|GUIDED, arm and climb to the height, one drone a second.">Take off</button></div>
       <div id="quick">
@@ -272,6 +274,10 @@
           <option value="echelon">Echelon right</option><option value="grid">Grid</option><option value="circle">Circle round leader</option><option value="custom" disabled>Custom</option></select></label>
             <label>Spacing (m) <input id="fmSpacing" type="number" min="3" step="any" value="8"></label>
           </div>
+          <label class="row">Vertical step (m) <input id="fmStep" type="number" step="any" placeholder="Level" style="width:100px"></label>
+          <div class="row"><strong>Side view</strong><button class="sm" id="levelSlots">Level all</button></div>
+          <div class="heightDiagram" id="setupHeights"></div>
+          <p class="hint" id="stepExample"></p>
           <div id="swDiagram">
             <svg id="fmSvg" viewBox="-50 -50 100 100" aria-label="Formation preview"></svg>
             <div class="row"><button class="sm ghost" id="swExpand">Expand preview</button>
@@ -285,7 +291,7 @@
           <details id="swAdvanced"><summary>Advanced settings <span id="swChanges"></span></summary>
             <label class="f">Behavior<select id="behKind"></select></label>
             <p class="hint" id="behDesc"></p>
-            <label class="f">Height step (m)<input id="fmStep" type="number" step="any" value="0"></label>
+
             <div id="behParams"></div>
             <button class="sm" id="swDefaults">Restore defaults</button>
           </details>
@@ -460,10 +466,16 @@
   </div>
 </dialog>
 
+<dialog id="vehicleMessages" aria-labelledby="messageTitle">
+  <header><strong id="messageTitle"></strong><form method="dialog"><button autofocus>Close</button></form></header>
+  <div id="messageStatus" class="hint"></div>
+  <div id="messageList" role="region" tabindex="0" aria-label="Drone messages, newest first"></div>
+</dialog>
 <script src="vendor/leaflet.js"></script>
 <script src="first-formation.js"></script>
 <script src="formation-route.js"></script>
 <script src="formation-editor.js"></script>
+<script src="altitude.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

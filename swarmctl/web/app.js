@@ -28,12 +28,12 @@ function connect() {
   };
   ws.onclose = () => {
     S.online=false;
-    S.vehicles.forEach(v=>{v.connected=false; v.heading_valid=false; v.raw_position=null; v.gps_track=null; v.position_problem='Disconnected';});
+    S.vehicles.forEach(v=>{v.connected=false; v.armed_known=false; v.flight_state='Disconnected'; v.takeoff_problem='Disconnected'; v.accuracy_m=null; v.heading_valid=false; v.raw_position=null; v.gps_track=null; v.position_problem='Disconnected';});
     renderFleet(true);
     updateMarkers();
     for (const res of Object.values(pending)) res({ok:false,error:'Connection lost.'});
     for (const key in pending) delete pending[key];
-    swarm.disconnect(); renderStation();
+    swarm.disconnect(); renderStation(); altitude.update();
     addEvent({ level: 'error', text: 'Lost connection to swarmctl core, retrying…', t: Date.now() / 1000 }); setTimeout(connect, 1500); };
 }
 function rpc(op, args = {}) {
@@ -97,13 +97,23 @@ function positionLabel(v) {
 }
 function fitVehicles(vs) {
   const pts=vs.map(mapPoint).filter(Boolean);
-  if(pts.length) map.fitBounds(L.latLngBounds(pts),{padding:[45,45],maxZoom:20});
+  if(pts.length) {
+    const overlay=$('altProfile')?.offsetHeight || 0;
+    map.fitBounds(L.latLngBounds(pts),{paddingTopLeft:[45,85],
+      paddingBottomRight:[45,overlay?Math.min(overlay+78,map.getSize().y-145):45],maxZoom:20});
+  }
 }
+const accuracyRings=new Map();
 let locatedIds=new Set();
 function updateMarkers() {
   for (const v of S.vehicles) {
     if (homes[v.sysid] && v.home) homes[v.sysid].setLatLng(v.home);
     const pos=mapPoint(v);
+    if (pos && v.accuracy_m && positionLabel(v)!=='Last known') {
+      if (!accuracyRings.has(v.sysid)) accuracyRings.set(v.sysid,
+        L.circle(pos,{radius:v.accuracy_m,color:color(v.sysid),weight:1,dashArray:'4 4',fillOpacity:.07,interactive:false}).addTo(map));
+      accuracyRings.get(v.sysid).setLatLng(pos).setRadius(v.accuracy_m);
+    }
     if (!pos) {
       if(markers[v.sysid]) {gDrones.removeLayer(markers[v.sysid]); delete markers[v.sysid];}
       continue;
@@ -138,6 +148,9 @@ function updateMarkers() {
     const label=m.getElement()?.querySelector('.drone-label');
     const role=swarm.draftRole(+id);
     if(label && label.dataset.role!==role) label.dataset.role=role;
+  }
+  for (const [id,ring] of accuracyRings) if (!S.byId[id]?.accuracy_m || !mapPoint(S.byId[id])) {
+    ring.remove(); accuracyRings.delete(id);
   }
   for (const id of Object.keys(markers)) if (!S.byId[id]) { gDrones.removeLayer(markers[id]); delete markers[id]; }
   for (const id of Object.keys(homes)) if (!S.byId[id]?.home) { gHomes.removeLayer(homes[id]); delete homes[id]; }
@@ -198,7 +211,7 @@ function canMove(v) {
   if (!v) return 'no drone';
   if (!v.connected) return 'no link';
   if (v.position_problem) return v.position_problem;
-  if (!v.armed || v.alt < 1) return 'on the ground: take off first';
+  if (v.flight_state!=='Flying') return 'Flight not confirmed';
   if (v.mode === 'AUTO') return 'flying a mission: Pause it first';
   if (!HOLDABLE.includes(v.mode)) return `in ${v.mode}`;
   const run = (S.runs || []).find(r => r.state !== 'stopped' && r.leader !== v.sysid && (r.followers || []).some(f => f.sysid === v.sysid && f.state !== 'dropped'));
@@ -256,12 +269,14 @@ function problemsOf(v) {
   const p = [];
   if (!v.connected) p.push('no link');
   if (v.excluded) p.push(v.excluded);
-  if (v.prearm_ok === false && !v.armed) p.push('pre-arm failing');
+  if (v.flight_state==='State unknown') p.push('State unknown');
+  if (v.connected && v.prearm_ok === false && !v.armed) p.push('pre-arm failing');
   if (v.connected && v.position_problem) p.push(v.position_problem);
   if (v.battery != null && v.battery < 30) p.push('battery low');
   return p;
 }
-const isFlying = (v) => v.armed || v.alt > 1;
+const isFlying = v => ['Flying','Taking off','Landing'].includes(v.flight_state);
+const onGround = v => ['Grounded','Armed'].includes(v.flight_state);
 S.fleetFilter = 'all'; S.fleetQuery = ''; S.fleetGroup = '';
 function fleetMatch(v) {
   const q = S.fleetQuery.trim().toLowerCase();
@@ -269,7 +284,7 @@ function fleetMatch(v) {
   if (S.fleetGroup && v.group !== S.fleetGroup) return false;
   const f = S.fleetFilter;
   return f === 'all' || (f === 'problems' && problemsOf(v).length > 0) || (f === 'flying' && isFlying(v))
-    || (f === 'paused' && v.paused) || (f === 'ground' && !isFlying(v));
+    || (f === 'paused' && v.paused) || (f === 'ground' && onGround(v));
 }
 function renderFleetSummary() {
   const vs = S.vehicles, n = vs.length;
@@ -283,7 +298,7 @@ function renderFleetSummary() {
     + ` · <span class="${prob ? 'bad' : ''}"><b>${prob}</b> problem${prob === 1 ? '' : 's'}</span>`
     + (avg != null ? ` · battery avg <b>${avg}%</b>, lowest <b class="${low < 30 ? 'bad' : ''}">${low}%</b>` : '');
   if ($('fleetSum')._html !== html) { $('fleetSum').innerHTML = html; $('fleetSum')._html = html; }
-  const counts = { all: n, problems: prob, flying: fly, paused, ground: n - fly };
+  const counts = { all: n, problems: prob, flying: fly, paused, ground: vs.filter(onGround).length };
   document.querySelectorAll('#fleetFilter button').forEach(b => {
     const t = `${b.textContent.replace(/ \(\d+\)$/, '')}${b.dataset.f === 'all' ? '' : ` (${counts[b.dataset.f]})`}`;
     if (b.textContent !== t) b.textContent = t;
@@ -326,21 +341,53 @@ function linkChips(v) {
 }
 function rowHtml(v) {
   const bat = v.battery == null ? '?' : v.battery;
-  const problems = problemsOf(v).filter(p => p !== 'battery low');
+  const problems = problemsOf(v).filter(p => !['battery low','pre-arm failing','State unknown'].includes(p));
   return `<input type="checkbox" data-sel="${v.sysid}" ${S.selected.has(v.sysid) ? 'checked' : ''} aria-label="Select ${esc(v.name)}">
     <span class="dot" style="background:${color(v.sysid)}"></span>
     <span class="name">${esc(v.name)}${v.group ? ` <span class="muted">· ${esc(v.group)}</span>` : ''}</span>
-    <span class="row"><span class="badge ${esc(v.mode)}">${esc(v.mode)}</span>${v.armed ? '<span class="badge armed">ARMED</span>' : ''}</span>
+    <span class="row"><span class="badge ${esc(v.mode)}">${esc(v.mode)}</span>${v.armed_known && v.armed ? '<span class="badge armed">ARMED</span>' : ''}</span>
     <div class="sub">
       <span><span class="batt"><i class="${bat < 30 ? 'low' : ''}" style="width:${Math.max(0, Math.min(100, +bat || 0))}%"></i></span> <b>${bat}%</b></span>
       <span>alt <b>${v.alt}</b> m</span><span>sats <b>${v.sats===255?'–':v.sats}</b></span><span>${positionLabel(v)}</span>
+      <b>${esc(v.flight_state)}</b>
+      ${v.armed_known && !v.armed ? '<span>Disarmed</span>' : ''}
+      ${v.accuracy_m ? '<span>GPS accuracy '+v.accuracy_m.toFixed(1)+' m</span>' : ''}
       ${linkChips(v)}
+      <button type="button" data-messages="${v.sysid}" class="messageLink ${v.prearm_ok===false&&!v.armed?'warn':''}">${v.connected && v.prearm_ok===false && !v.armed?'Pre-arm failing':'Messages'}</button>
       ${v.task_state ? `<span>task <b>${esc(v.task_state.replace('_', ' '))}</b></span>` : ''}
       ${v.paused ? '<span class="pausedtxt">PAUSED</span>' : ''}
       ${problems.length ? `<span class="warn">${esc(problems.join(' · '))}</span>` : ''}
     </div>`;
 }
+let messageId, messageVersion, messageRequest=0;
+function openMessages(id) {
+  messageId=id;
+  messageVersion=null;
+  $('messageList').textContent=S.online?'Loading messages…':'Ground station disconnected';
+  $('vehicleMessages').showModal();
+  updateMessages();
+}
+async function updateMessages() {
+  if (!$('vehicleMessages').open) return;
+  const v=S.byId[messageId];
+  $('messageTitle').textContent=(v?.name || 'Drone '+messageId)+' · Messages';
+  $('messageStatus').textContent=(v?.connected ? v.takeoff_problem || v.flight_state : 'Disconnected')+' · Latest 50, newest first';
+  if (!v || !S.online || messageVersion===v.message_version) return;
+  const request=++messageRequest;
+  messageVersion=v.message_version;
+  const reply=await rpc('vehicle_messages',{sysid:messageId});
+  if (request!==messageRequest || !$('vehicleMessages').open) return;
+  const box=$('messageList'), top=box.scrollTop, height=box.scrollHeight;
+  if (!reply.ok) {box.textContent=reply.error; return;}
+  const levels=['Emergency','Alert','Critical','Error','Warning','Notice','Info','Debug'];
+  box.innerHTML=reply.result.map(m=>{
+    const stamp=new Date(m.time*1000).toLocaleTimeString();
+    return `<article class="${m.severity<=4?'issue':''}"><small>${esc(stamp)} · ${levels[m.severity]||'Message'}</small>${esc(m.text)}</article>`;
+  }).join('') || '<article>No messages received yet. Waiting for the flight controller.</article>';
+  box.scrollTop=top ? top+box.scrollHeight-height : 0;
+}
 function renderFleet(force) {
+  updateMessages();
   if (force) for (const r of Object.values(rows)) r._html = '';
   const list = $('vlist');
   const sorted = [...S.vehicles].sort((a, b) => rank(a) - rank(b) || a.sysid - b.sysid);
@@ -369,6 +416,8 @@ function renderFleet(force) {
   $('fleetCount').textContent = `${S.vehicles.filter(v => v.connected).length}/${S.vehicles.length} connected`;
 }
 $('vlist').addEventListener('click', (e) => {
+  const messages=e.target.closest('[data-messages]');
+  if (messages) return openMessages(+messages.dataset.messages);
   const cb = e.target.closest('[data-sel]');
   if (cb) { const id = +cb.dataset.sel; cb.checked ? S.selected.add(id) : S.selected.delete(id); renderScope(); chooseScope("sel"); renderDronePick(true, true); return; }
   const row = e.target.closest('.v');
@@ -470,7 +519,8 @@ function takeoffBlock(ids) {
   if (ids.every(id=>S.byId[id].task_state==='uploaded')) return 'Mission written. Use Launch in Plans.';
   if (blocked.length===ids.length && ids.every(id=>S.byId[id].takeoff_problem==='already flying')) return ids.length===1?'Airborne':'All selected drones airborne';
   const id=blocked[0];
-  return '#'+id+' '+S.byId[id].takeoff_problem+(blocked.length>1?' (+'+(blocked.length-1)+' more)':'');
+  const v=S.byId[id];
+  return '#'+id+' '+v.takeoff_problem+(v.prearm_reason?' · '+v.prearm_reason:'')+(blocked.length>1?' (+'+(blocked.length-1)+' more)':'');
 }
 function renderStation() {
   const {ids}=target(), block=takeoffBlock(ids);
@@ -480,6 +530,9 @@ function renderStation() {
   }
   $('readiness').textContent=S.launchPending?'Takeoff in progress':block ||
     (ids.every(simulated)?'Simulation':'Live')+' / '+ids.length+' selected. Confirm to arm and climb.';
+  const problemId=ids.find(id=>S.byId[id]?.takeoff_problem);
+  $('stationMessages').hidden=!problemId;
+  if (problemId) $('stationMessages').onclick=()=>openMessages(problemId);
   $('btnTakeoff').disabled=!!block || !!S.launchPending;
   $('locate').disabled=!ids.some(id=>mapPoint(S.byId[id]));
   for (const key of ['quickPause','quickRtl','quickLand','btnMode','btnDisarm']) {
@@ -611,6 +664,7 @@ function onSnapshot(m) {
   drawRunTargets();
   drawTargets();
   swarm.update();
+  altitude.update();
 }
 
 /* ------------------------------------------------------------------ events */
@@ -1626,6 +1680,7 @@ function flyHereClick(ll, tool) {
 }
 
 /* ------------------------------------------------------------------ swarm: formation editor */
+const altitude = createAltitude({S, $, esc, color, map, target, call, confirmBox, simulated});
 const swarm = createSwarmPlanner({S, $, esc, color, call, confirmBox, scopeLabel, scopeIds, scope, setTool, fmtT, planOf, map, moveLL});
 const gRun = L.layerGroup().addTo(map);
 function drawRunTargets() {

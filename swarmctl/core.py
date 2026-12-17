@@ -17,9 +17,9 @@ log = logging.getLogger("swarmctl")
 
 # Telemetry each drone is asked for (message id -> Hz). Enough for a swarm,
 # small enough for a SiK radio (about 1 KB/s per drone).
-STREAMS = {33: 4.0, 1: 1.0, 24: 1.0, 74: 2.0, 42: 1.0}
+STREAMS = {33: 4.0, 1: 1.0, 24: 1.0, 74: 2.0, 42: 1.0, 245: 2.0}
 # Chatty messages that ArduPilot streams by default and the swarm doesn't need.
-QUIET = [27, 29, 36, 65, 116, 62, 129, 137, 152, 163, 178, 182, 193, 241]
+QUIET = [27, 29, 36, 65, 116, 62, 129, 137, 152, 163, 178, 193, 241]
 
 ACK_IN_PROGRESS = 5
 
@@ -228,6 +228,11 @@ class Core:
             v.gps_track = None
             v.heading_valid = False
             v.prearm_ok = None
+            v.landed_time = v.prearm_time = 0
+            v.landed_state = 0
+            v.accuracy_m = None
+            v.trail.clear()
+            v.texts.clear()
             self._last_pos_ms.pop(sysid, None)
         v.last_heard = now
         self._handle(v, msg, t)
@@ -354,11 +359,14 @@ class Core:
                 v.last_stream_request = time.monotonic()
                 asyncio.ensure_future(self._configure(v))
             elif (time.monotonic() - v.last_stream_request > 15 and
-                  (time.monotonic() - v.pos_time > 3 or time.monotonic() - v.gps_time > 5)):
+                  (time.monotonic() - v.pos_time > 3 or time.monotonic() - v.gps_time > 5 or time.monotonic() - v.landed_time > 3)):
                 v.last_stream_request = time.monotonic()
-                for msgid in (33, 24):
+                for msgid in (33, 24, 245):
                     self.send(v.sysid, self._cmd_msg(v.sysid, mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
                                                    (msgid, 1e6 / STREAMS[msgid])))
+        elif t == "EXTENDED_SYS_STATE":
+            v.landed_state = m.landed_state
+            v.landed_time = time.monotonic()
         elif t == "GLOBAL_POSITION_INT":
             # two links deliver the same stream: never let an older sample overwrite a newer one
             last = self._last_pos_ms.get(v.sysid)
@@ -379,16 +387,20 @@ class Core:
             v.heading_valid = 0 <= m.hdg < 36000
             if v.heading_valid:
                 v.heading = m.hdg / 100.0
-            if not v.trail or abs(v.trail[-1][0] - v.lat) + abs(v.trail[-1][1] - v.lon) > 2e-5:
+            if v.airborne and (not v.trail or abs(v.trail[-1][0] - v.lat) + abs(v.trail[-1][1] - v.lon) > 2e-5):
                 v.trail.append((v.lat, v.lon))
                 del v.trail[:-400]
         elif t == "SYS_STATUS":
             v.voltage = m.voltage_battery / 1000.0 if m.voltage_battery != 65535 else None
             v.battery_pct = m.battery_remaining if m.battery_remaining >= 0 else None
             PREARM = 0x10000000   # MAV_SYS_STATUS_PREARM_CHECK
+            v.prearm_time = time.monotonic()
+            v.prearm_ok = None
             if m.onboard_control_sensors_present & PREARM:
                 v.prearm_ok = bool(m.onboard_control_sensors_health & PREARM)
         elif t == "GPS_RAW_INT":
+            accuracy = getattr(m, "h_acc", 0)
+            v.accuracy_m = accuracy / 1000 if 0 < accuracy < 0xFFFFFFFF else None
             v.gps_fix, v.sats = m.fix_type, m.satellites_visible
             v.gps_time = time.monotonic()
             v.raw_position = ((m.lat / 1e7, m.lon / 1e7)
@@ -574,7 +586,7 @@ class Core:
         msg = mavlink.MAVLink_set_position_target_global_int_message(
             0, sysid, 1, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, mask,
             int(lat * 1e7), int(lon * 1e7), alt, vn, ve, vd, 0, 0, 0, yaw, 0)
-        self.send(sysid, msg)
+        return self.send(sysid, msg)
 
     async def set_rate(self, sysid: int, msgid: int, hz: float) -> bool:
         res = await self.command(sysid, mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, msgid, 1e6 / hz, retries=2)

@@ -94,7 +94,7 @@ class FakeCopter:
         self.recovery_until = 0.0               # manual-recovery window after a mode change
         self.params = {"RTL_ALT": 1500.0, "FENCE_ENABLE": 0.0, "BATT_LOW_PCT": 20.0, "WPNAV_SPEED": 1000.0, "LOIT_SPEED": 1250.0,
                        "SYSID_THISMAV": float(sysid)}
-        self.intervals = {0: 1.0, 33: 0.25, 1: 1.0, 24: 1.0, 74: 1.0, 42: 1.0}
+        self.intervals = {0: 1.0, 245: 0.5, 33: 0.25, 1: 1.0, 24: 1.0, 74: 1.0, 42: 1.0}
         self.last_sent = {}
         self.upload = None                      # (mission_type, count, items, link)
         self.status_texts = []
@@ -160,6 +160,11 @@ class FakeCopter:
             st = mavlink.MAV_STATE_ACTIVE if self.armed else mavlink.MAV_STATE_STANDBY
             return mavlink.MAVLink_heartbeat_message(mavlink.MAV_TYPE_QUADROTOR, mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
                                                      base, self.mode, st, 3)
+        if msgid == 245:
+            state = 1
+            if self.z > 0:
+                state = 4 if self.mode == LAND else 3 if self.z <= .3 and self.vel[2] > 0 else 2
+            return mavlink.MAVLink_extended_sys_state_message(0, state)
         if msgid == 33:
             return mavlink.MAVLink_global_position_int_message(
                 int(time.monotonic() * 1000) & 0xFFFFFFFF, int(lat * 1e7), int(lon * 1e7),

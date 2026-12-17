@@ -17,6 +17,9 @@ def setup_station(tmp_path):
     core = Core(tmp_path)
     v = core._vehicle(1)
     v.last_heartbeat = v.last_heard = time.monotonic()
+    v.landed_state = 1
+    v.prearm_ok = True
+    v.landed_time = v.prearm_time = v.last_heard
     core.set_mode = AsyncMock(return_value=True)
     core.arm = AsyncMock(return_value=True)
     core.takeoff = AsyncMock(return_value=True)
@@ -144,3 +147,58 @@ async def test_land_interrupts_pending_takeoff(tmp_path):
     c.arm.assert_not_awaited()
     c.takeoff.assert_not_awaited()
     assert not flight.taking_off
+
+
+@pytest.mark.asyncio
+async def test_landed_state_and_uncertainty(tmp_path):
+    flight, v = setup_station(tmp_path)
+    c = flight.core
+    gps(c, v)
+    position(c, v)
+    v.alt = 2.0
+    assert v.flight_state == "Grounded" and not v.airborne and not v.trail
+    v.armed = True
+    assert v.flight_state == "Armed" and not v.airborne
+    for code, state in [(3, "Taking off"), (2, "Flying"), (4, "Landing")]:
+        c._handle(v, SimpleNamespace(landed_state=code), "EXTENDED_SYS_STATE")
+        assert v.flight_state == state and v.airborne
+        assert flight.takeoff_problem(v)
+    v.armed = False
+    assert v.flight_state == "State unknown" and not v.grounded
+    await flight.takeoff({"type": "fleet"}, 10)
+    c.set_mode.assert_not_awaited()
+    v.armed = True
+    v.landed_state = 1
+    v.landed_time -= 5
+    assert not v.grounded and not v.airborne
+    await flight.disarm({"type": "fleet"})
+    c.arm.assert_not_awaited()
+    v.last_heard -= 6
+    assert v.flight_state == "Disconnected"
+    v.last_heard = time.monotonic()
+    assert v.flight_state == "State unknown"
+    c._handle(v, SimpleNamespace(landed_state=1), "EXTENDED_SYS_STATE")
+    assert v.flight_state == "Armed"
+    v.armed = False
+    v.prearm_time -= 6
+    assert "pre-arm" in v.launch_problem()
+
+
+@pytest.mark.asyncio
+async def test_message_window_and_accuracy(tmp_path):
+    flight, v = setup_station(tmp_path)
+    c = flight.core
+    c._handle(v, SimpleNamespace(lat=420000000, lon=-710000000, fix_type=3,
+                                satellites_visible=7, h_acc=2300), "GPS_RAW_INT")
+    assert v.to_dict()["accuracy_m"] == 2.3
+    v.gps_time -= 7
+    assert v.to_dict()["accuracy_m"] is None
+    v.prearm_ok = False
+    for i in range(55):
+        c._handle(v, SimpleNamespace(text=f"PreArm: issue {i}", severity=2), "STATUSTEXT")
+    assert v.to_dict()["prearm_reason"] == "PreArm: issue 54"
+    srv = SimpleNamespace(core=c, flight=flight, tasks=None, safety=None)
+    messages = await Server.dispatch(srv, {"op":"vehicle_messages", "sysid":1})
+    assert len(messages) == 50 and messages[0]["text"] == "PreArm: issue 54"
+    c._vehicle(2)
+    assert not await Server.dispatch(srv, {"op":"vehicle_messages", "sysid":2})

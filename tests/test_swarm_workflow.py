@@ -11,7 +11,7 @@ from swarmctl.server import Server
 def station():
     core = SimpleNamespace(vehicles={
         i: SimpleNamespace(connected=True, name=f"Drone {i}", lat=1, gps_fix=3,
-                           paused=False, mode=0, airborne=True, task=None)
+                           paused=False, mode=0, airborne=True, task=None, alt=10, position_problem=lambda: "")
         for i in [4, 5, 6]
     })
     safety = SimpleNamespace(hooks_pause=[], hooks_resume=[])

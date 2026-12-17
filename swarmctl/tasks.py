@@ -273,11 +273,11 @@ class TaskEngine:
                 try:
                     # The first packet after a link outage can precede the heartbeat and GPS.
                     for _ in range(30):
-                        if not v.connected or not v.position_problem():
+                        if not v.connected or (not v.position_problem() and v.grounded):
                             break
                         await asyncio.sleep(0.1)
-                    if self.core.vehicles.get(s) is not v or v.airborne:
-                        return s, "vehicle changed or airborne"
+                    if self.core.vehicles.get(s) is not v or not v.grounded:
+                        return s, "vehicle changed or ground state unconfirmed"
                     if reason := v.position_problem():
                         return s, reason
                     home = v.home or (v.lat, v.lon)
@@ -302,6 +302,12 @@ class TaskEngine:
                     v.prearm_ok = None     # stale until the drone re-checks with the new fence
                 except Exception as e:
                     return s, str(e) or type(e).__name__
+            # Give the next SYS_STATUS a chance to arrive after the fence change.
+            # Upload verification is independent of readiness. Launch still checks both.
+            for _ in range(20):
+                if v.prearm_ok is not None or not v.connected:
+                    break
+                await asyncio.sleep(.1)
             v.task, v.task_state, v.excluded = L.id, "uploaded", ""
             return s, "ok"
 
@@ -352,8 +358,8 @@ class TaskEngine:
             raise ValueError("Write and verify the mission first")
         for s in L.drones:
             v = self.core.vehicles.get(s)
-            if not v or v.position_problem() or v.airborne:
-                problem = (v.position_problem() or "Already airborne") if v else "Missing drone"
+            if not v or v.launch_problem():
+                problem = v.launch_problem() if v else "Missing drone"
                 raise ValueError(f"Drone {s} - {problem}")
         o = dict(L.launch or P.launch_options(None))
         if stagger_s is not None:                 # explicit gap (tests, scripts)
@@ -405,7 +411,7 @@ class TaskEngine:
                 return
             # enabling the fence makes ArduPilot re-check its position estimate: wait for pre-arm
             for n in range(180):
-                if v.prearm_ok or (v.prearm_ok is None and n > 10):   # None: autopilot doesn't report it
+                if not v.launch_problem():
                     break
                 await asyncio.sleep(0.5)
             else:
@@ -414,8 +420,8 @@ class TaskEngine:
                 raise RuntimeError("could not enter GUIDED")
             armed = False
             for _ in range(8):                     # real autopilots can refuse briefly (EKF settling)
-                if v.paused or v.excluded or v.position_problem():
-                    raise RuntimeError(v.position_problem() or "Launch interrupted")
+                if v.paused or v.excluded or v.launch_problem():
+                    raise RuntimeError(v.launch_problem() or "Launch interrupted")
                 if await self.core.arm(s):
                     armed = True
                     break
@@ -426,24 +432,24 @@ class TaskEngine:
                 raise RuntimeError("could not enter AUTO")
             v.took_off = False
             for attempt in range(2):
-                if v.paused or v.excluded or v.position_problem():
-                    raise RuntimeError(v.position_problem() or "Launch interrupted")
+                if v.paused or v.excluded or v.launch_problem():
+                    raise RuntimeError(v.launch_problem() or "Launch interrupted")
                 res = await self.core.command(s, 300, 0, 0)    # MAV_CMD_MISSION_START
                 if res != 0:
                     raise RuntimeError("mission start refused")
                 v.task_state = "taking_off"
                 for _ in range(30):                             # confirm it actually climbs
-                    if v.alt > 1.0:
+                    if v.flight_state == "Flying":
                         break
                     await asyncio.sleep(0.5)
-                if v.alt > 1.0:
+                if v.flight_state == "Flying":
                     break
             else:
                 raise RuntimeError("did not take off after mission start")
         except Exception as e:
             v.excluded = f"launch failed: {e}"
             self.core.event("error", f"Launch failed: {e}", s)
-            if v.armed and not v.airborne:
+            if v.armed and v.grounded:
                 await self.core.arm(s, False)
 
     async def _landing_queue(self, L: P.Layer):
@@ -520,7 +526,7 @@ class TaskEngine:
         prev = v.task_state
         if v.airborne:
             v.took_off = True
-        if prev in ("taking_off", "executing", "returning", "landing", "holding to land") and not v.armed:
+        if prev in ("taking_off", "executing", "returning", "landing", "holding to land") and v.flight_state == "Grounded":
             if not v.took_off:
                 v.excluded = v.excluded or "disarmed before take-off"
                 return "excluded"
