@@ -126,6 +126,8 @@ class Flight:
                 raise ValueError("Live slot edits require a running ground-driven formation")
             if revision != run.altitude_revision or not set(targets).issubset(run.member_ids) or run.dropped:
                 raise ValueError("Formation changed. Reopen Altitude to review members and offsets.")
+            if run.behavior.change:
+                raise ValueError("Finish the shape change first")
             targets = {s: targets.get(s, run.offsets[s][2]) for s in run.member_ids}
         ids = [run.leader_id, *targets] if run else list(targets)
         vehicles = self.core.vehicles

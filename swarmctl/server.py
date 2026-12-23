@@ -17,6 +17,7 @@ import math
 
 from . import __version__
 from .behaviors import BEHAVIORS
+from .behaviors.formation import Formation
 from .geo import LocalFrame
 from .missions import REGISTRY
 from .planner import LAUNCH_DEFAULTS
@@ -299,10 +300,16 @@ class Server:
             if problems or op == "beh_check":
                 return {"started": False, "problems": problems}
             params = r.get("params", {})
+
+            def remember(result):
+                if result["started"] and (run := b.runs.get(result["id"])):
+                    run.layout = {"shape": r.get("shape"), "spacing": float(r.get("spacing") or 8)}
+                return result
             if route is None:
-                return await b.start(r["kind"], params, leader, followers, offsets)
+                return remember(await b.start(r["kind"], params, leader, followers, offsets))
             ctrl = self.sim.ctrl
             result = await b.start(r["kind"], dict(params, turn_with="north (fixed)"), leader, followers, offsets)
+            remember(result)
             if result["started"]:
                 run = b.runs[result["id"]]
                 if (ctrl is not self.sim.ctrl or run.dropped or
@@ -311,6 +318,11 @@ class Server:
                     return {"started": False, "problems": ["Simulation changed. Check again."]}
                 ctrl["routes"][run.id] = FastRoute(run, ctrl["copters"][leader], route)
             return result
+        if op == "beh_shape":
+            run = b.runs.get(r["run"])          # "id" is the message's own id, echoed in the reply
+            if run is None or run.state != "running" or not isinstance(run.behavior, Formation):
+                raise ValueError("Shapes can be changed in a running ground-driven formation")
+            return run.behavior.change_shape(run, r["shape"], commit=r.get("preview") is not True)
         if op == "beh_stop":
             return await b.stop(r["id"])
         if op == "capture_offsets":

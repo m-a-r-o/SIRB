@@ -229,3 +229,103 @@ async def test_sitl_leader_follower(kind):
         sitl.terminate()
         sitl.wait(10)
         await core.stop()
+
+
+@pytest.mark.asyncio
+async def test_sitl_change_shape_in_flight():
+    """Every shape in turn on real firmware, the leader flying a square. Reports the smallest distance."""
+    import itertools
+    import math
+
+    from swarmctl.behaviors import BehaviorEngine
+    from swarmctl.behaviors.shapes import SHAPES, slots
+    from swarmctl.flight import Flight
+    from swarmctl.geo import distance_m
+
+    n = int(os.environ.get("SITL_SHAPE_DRONES", 5))
+    port = PORT + 10
+    sitl = subprocess.Popen([sys.executable, str(Path(__file__).parent.parent / "tools/sitl_fleet.py"),
+                             "--ardupilot", AP, "--count", str(n), "--speedup", "1",
+                             "--gcs", f"127.0.0.1:{port}", "--workdir", tempfile.mkdtemp()])
+    core = Core(tempfile.mkdtemp())
+    core.add_udp(port, "127.0.0.1", name="WiFi")
+    safety = Safety(core)
+    beh = BehaviorEngine(core, safety)
+    flight = Flight(core, beh)
+    await core.start()
+    try:
+        ids = list(range(1, n + 1))
+        vs = core.vehicles
+        assert await wait_for(lambda: len(vs) == n, 30), "SITL drones did not appear"
+        assert await wait_for(lambda: all(v.home and v.gps_fix >= 3 and v.prearm_ok for v in vs.values()), 120)
+        for _ in range(6):                  # the position estimate can take a moment longer than the pre-arm flag
+            r = await flight.takeoff({"type": "drones", "ids": [s for s in ids if not vs[s].airborne]}, 20)
+            if all(v.airborne for v in vs.values()):
+                break
+            await asyncio.sleep(5)
+        assert await wait_for(lambda: all(v.alt > 18 and v.flight_state == "Flying" for v in vs.values()), 60)
+        for s in ids:
+            await core.set_rate(s, 33, 10)
+
+        shape = os.environ.get("SITL_SHAPE_FROM", "v")
+        r = await beh.start("Formation (ground-driven)", {}, 1, ids[1:],
+                            {i + 2: (*s, 0.0) for i, s in enumerate(slots(shape, n - 1, 8.0))})
+        assert r["started"], r
+        run = beh.runs[r["id"]]
+        run.layout = {"shape": shape, "spacing": 8.0}
+        errors = lambda: [f["error_m"] if f["error_m"] is not None else 99 for f in run.status()["followers"]]
+        assert await wait_for(lambda: max(errors()) < 2, 60), errors()
+
+        closest = [math.inf, None]
+        results = []
+
+        def look():
+            now = asyncio.get_running_loop().time()
+            for a, b in itertools.combinations(vs.values(), 2):
+                d = math.hypot(distance_m(a.lat, a.lon, b.lat, b.lon), a.alt - b.alt)
+                if d < closest[0]:
+                    closest[:] = d, (a.sysid, b.sysid, shape, now)
+
+        corners = itertools.cycle([offset_ll(*HOME, *p) for p in [(120, 0), (120, 120), (0, 120), (0, 0)]])
+        corner = next(corners)
+        await flight.fly_to({"type": "drones", "ids": [1]}, *corner)
+
+        async def fly_until(done, timeout):
+            nonlocal corner
+            end = asyncio.get_running_loop().time() + timeout
+            while not done() and asyncio.get_running_loop().time() < end:
+                look()
+                if distance_m(vs[1].lat, vs[1].lon, *corner) < 4:
+                    corner = next(corners)
+                    await flight.fly_to({"type": "drones", "ids": [1]}, *corner)
+                await asyncio.sleep(0.05)
+            return done()
+
+        await fly_until(lambda: False, 6)
+        for shape in [s for s in SHAPES if s != shape] + [shape]:
+            closest = [math.inf, None]
+            before = len(core.events)
+            r = run.behavior.change_shape(run, shape)
+            assert r["started"], (shape, r)
+
+            def state():            # a wide group may still be turning after the leader once the shape is reached
+                c = run.behavior.change
+                return "done" if c is None or c.arrived else c.state
+            await fly_until(lambda: state() in ("done", "frozen"), 120)
+            frozen = run.behavior.change.reason if state() == "frozen" else ""
+            await fly_until(lambda: False, 4)
+            for _ in range(3 if frozen else 0):     # pick it again, as the operator would
+                assert run.behavior.change_shape(run, shape)["started"]
+                await fly_until(lambda: state() in ("done", "frozen"), 120)
+                if state() == "done":
+                    break
+            assert state() == "done", run.status()
+            results.append((shape, r["by_height"], r["gap"], round(closest[0], 2), closest[1][:2], frozen))
+            print(*results[-1], flush=True)
+            assert closest[0] >= 1.0, results
+        print("smallest distance", min(x[3] for x in results), "froze", sum(bool(x[5]) for x in results))
+        await beh.stop(run.id)
+    finally:
+        sitl.terminate()
+        sitl.wait(10)
+        await core.stop()

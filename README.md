@@ -179,7 +179,7 @@ Take off, check and start in steps 4 and 5. The Fast leader starts when the foll
 3. **Choose the shape** previews a preset or a custom layout. Drag the followers in the top view to adjust it. **Vertical separation** stacks the followers one above the other, and the side view shows each one's height above or below the leader. Behavior settings are under **Advanced settings**.
 4. **Take off** shows which members are airborne and takes off those still on the ground, after you confirm their names. It uses the formation's members, not the command target. **Open Fleet commands** is there for taking off only some of them.
 5. **Check and start** lists the exact roles. **Check formation** checks links, position, availability and planned spacing. Followers must already be airborne. Check sends no movement commands and does not verify routes. **Review and start** asks once more before anything moves.
-6. **Fly together** shows follower status and distance from the planned position. **Fly leader here…** targets just the current leader. **Stop formation** ends coordination without landing the drones.
+6. **Fly together** shows follower status and distance from the planned position. **Fly leader here…** targets just the current leader. The shape buttons change a ground-driven formation in flight (see [Changing shape](#changing-shape-in-flight)). **Stop formation** ends coordination without landing the drones.
 7. **Land** returns the formation's airborne members to launch or lands them where they are, after you confirm. Stop the formation first. The top bar's Pause, RTL and Land work at any time. **End simulation** removes the simulated fleet.
 
 | | Formation (ground-driven) | Follow (onboard FOLLOW mode) |
@@ -188,6 +188,15 @@ Take off, check and start in steps 4 and 5. The Fast leader starts when the foll
 | Follower mode | GUIDED | FOLLOW, with `FOLL_*` parameters written by swarmctl |
 | Needs | the laptop and links up | the laptop relaying the leader's position (with one radio per drone, followers can't hear the leader directly) |
 | Tested in SITL | holds within 2 m at 5 m/s cruise | within 2 m at cruise, settles within 1 m |
+
+#### Changing shape in flight
+
+A running **Formation (ground-driven)** shows a button for each shape: V, line, staggered line, column, echelon right and left, diamond, grid and circle. Hover to see each drone's path on the map. One click starts the change; the leader keeps flying.
+
+* Followers get the slots with the lowest total squared distance, then move together in straight lines relative to the leader. Each drone keeps its own height offset. Final slots stay at least 3 m apart.
+* Every pair is checked first, from actual positions, including the leader and other drones nearby. The plan keeps 2 m or more. If flat paths can't, drones separate by height, reshape, then return to their heights. If nothing works, the change is refused and the drones in conflict are named.
+* In flight, distances are predicted 2 s ahead on every tick. A pair heading below 2 m freezes the change: followers keep their places around the leader and back away from anything too close. So does a stale position, a lost link, Pause or a pilot taking over. Pick a shape again to continue. No setting goes below 1 m.
+* Right after a sharp turn the followers settle first. While changing, the group turns no faster than its outermost drone can follow.
 
 What swarmctl adds over Mission Planner's formation:
 * **Speed caps.** Formations hold together best at 2–5 m/s. The leader is capped at 5 m/s by default (`LOIT_SPEED` and `WPNAV_SPEED`). Followers' `WPNAV_SPEED` is set a few m/s higher, so they can always catch up. The original values are saved to disk and restored when the formation stops, or when the drone next connects if swarmctl was closed mid-flight.
@@ -224,7 +233,8 @@ swarmctl/
   vehicle.py     per-drone state
   safety.py      Pause/Resume, RTL, Land, Kill, pilot-override detection
   flight.py      take off, set mode, disarm, fly here for any group
-  behaviors/     live swarm control: formation.py (ground-driven), follow.py (onboard FOLLOW)
+  behaviors/     live swarm control: formation.py (ground-driven), follow.py (onboard FOLLOW), shapes.py (slots)
+  separation.py  collision checks for a formation changing shape: plain geometry, no MAVLink or UI
   connections.py saved SiK / UDP / TCP connections, serial port listing
   planner.py     area splitting, lawnmower lanes, no-fly routing, fences, separation check
   tasks.py       plan layers, upload + read-back, staggered launch, progress tracking
@@ -302,7 +312,7 @@ SITL drones can also be started outside the program: `python tools/sitl_fleet.py
 
 ## Not done yet
 
-* Formations haven't flown on real hardware yet (SITL and the fake fleet only). Formation changes in flight, and collision-free joining when followers start far from their slots, are next.
+* Formations haven't flown on real hardware yet (SITL and the fake fleet only). The shape change checks distances; joining when followers start far from their slots, and swinging round when the leader turns sharply between changes, do not yet.
 * The Windows exe is built and smoke-tested by CI (it starts and finds simulated drones), but nobody has clicked through it on a Windows PC yet. The SITL download link is unverified.
 * Offline map tile cache. The map needs internet; drones and plans still show without it.
 * At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.
