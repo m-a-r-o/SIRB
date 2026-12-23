@@ -170,7 +170,6 @@ function changePreset(k) {
 }
 let displayed = 'v';
 $('fmShape').onchange=e=>{ const k=e.target.value; e.target.value=displayed; changePreset(k); };
-document.querySelectorAll('[data-form]').forEach(b=>b.onclick=()=>changePreset(b.dataset.form));
 $('swResetShape').onclick=()=>changePreset('v');
 $('swUndo').onclick=()=>{ if(previous){ const l=previous; previous=null; restore(l); } };
 for(const id of ['fmSpacing','fmStep']) {
@@ -223,10 +222,6 @@ function layout() {
   $('fmStep').placeholder=[...FM.followers].some(s=>FM.offsets[s]?.[2])?'Custom':'Level';
   drawHeights([{id:FM.leader,z:0,fixed:true},...[...FM.followers].map(id=>({id,z:FM.offsets[id]?.[2]||0}))]);
   $('swUndo').disabled=!previous;
-  document.querySelectorAll('[data-form]').forEach(b=>{
-    b.classList.toggle('on',b.dataset.form===displayed);
-    b.setAttribute('aria-pressed',String(b.dataset.form===displayed));
-  });
   const key=JSON.stringify([FM.leader,ids,FM.offsets,ids.map(name)]);
   if (key!==layoutKey) {
     layoutKey=key; renderFmTable(); drawFm();
@@ -433,7 +428,7 @@ function stepState(n) {
   const team=run?participants(run):ids, up=team.filter(id=>flying(S.byId[id])).length;
   const past=reached>n && !blockedAt(n), on=linked();
   switch(n) {
-    case STEP.ready: return {done:on.length>1, note:on.length ? on.length+' connected' : ''};
+    case STEP.ready: return {done:on.length>1, note:on.length ? on.length+' connected' : 'Connect drones'};
     case STEP.people: return run ? {done:true, note:plural(participants(run).length,'drone')+(run.leader!=null?' · '+name(run.leader)+' leads':'')} :
       {done:past, lock:on.length||ids.length?'':'Finish step 1 first', note:reached>1&&ids.length ? plural(ids.length,'drone')+' · '+name(FM.leader)+' leads' : ''};
     case STEP.shape: return {done:past||!!run, lock:!run&&blockedAt(STEP.people)&&'Finish step 2 first',
@@ -458,7 +453,7 @@ function showSteps() {
     setHtml(head.querySelector('small'),esc(open || lock ? '' : note));
     if(lock && !open) li.dataset.tip=lock; else delete li.dataset.tip;
     head.setAttribute('aria-expanded',String(open));
-    head.setAttribute('aria-label',`Step ${n}: ${head.querySelector('b').textContent}. ${done?'Done. ':''}${lock && !open?lock:note}`);
+    head.setAttribute('aria-label',`Step ${n}: ${head.querySelector('b')?.textContent || 'Connect drones'}. ${done?'Done. ':''}${lock && !open?lock:note}`);
     if(open) head.setAttribute('aria-current','step'); else head.removeAttribute('aria-current');
     head.disabled=pending || (!open && !!lock);
     $(BODY[n]).hidden=!open;

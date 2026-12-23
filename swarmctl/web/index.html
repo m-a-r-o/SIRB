@@ -197,11 +197,11 @@
       </div>
       <ol id="swSteps" aria-label="Formation steps">
         <li class="swstep" data-step="1">
-          <button class="swhead" data-fstep="1" aria-expanded="false" aria-controls="swReady"><span class="n">1</span><span class="t"><b>Get drones ready</b><small></small></span></button>
+          <button class="swhead" data-fstep="1" aria-expanded="false" aria-controls="swReady"><span class="n">1</span><span class="t"><small></small></span></button>
           <section id="swReady" class="swbody" hidden>
-          <div id="swReadyList"></div>
           <div class="row"><button class="sm" id="swConnect">Connect drones</button>
             <button class="sm" id="swSimulate">Open simulator</button></div>
+          <div id="swReadyList"></div>
           </section>
         </li>
         <li class="swstep" data-step="2">
@@ -223,9 +223,6 @@
         <li class="swstep" data-step="3">
           <button class="swhead" data-fstep="3" aria-expanded="false" aria-controls="swLayout"><span class="n">3</span><span class="t"><b>Choose the shape</b><small></small></span></button>
           <section id="swLayout" class="swbody" hidden>
-          <div id="swPreset" class="seg">
-            <button data-form="v">V</button><button data-form="line">Line</button><button data-form="column">Column</button>
-          </div>
           <div class="pgrid">
             <label>Shape <select id="fmShape"><option value="v">V (behind)</option><option value="line">Line abreast</option><option value="column">Column (trail)</option>
           <option value="echelon">Echelon right</option><option value="grid">Grid</option><option value="circle">Circle round leader</option><option value="custom" disabled>Custom</option></select></label>

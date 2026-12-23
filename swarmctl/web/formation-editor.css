@@ -107,3 +107,10 @@ body.hide-log { grid-template-rows:auto auto minmax(0,1fr) auto }
 .viewName button { margin-left:auto }
 #swHeights { margin-top:8px; padding-top:4px; border-top:1px solid var(--line) }
 #swStation { align-self:start }
+/* Step 1 has no title: its two buttons sit beside the number and say what to do. */
+.swstep[data-step="1"].open { display:grid; grid-template-columns:auto minmax(0,1fr); column-gap:10px }
+.swstep[data-step="1"].open .swhead { width:auto; align-self:start }
+.swstep[data-step="1"].open .swbody { padding:6px 0 }
+.swstep[data-step="1"].open #swFoot { grid-column:1/-1 }
+#tab-swarm .swstep[data-step="1"] .row { margin:0 0 2px }
+.swstep[data-step="1"] .swhead small { font-size:13.5px; font-weight:700; color:var(--ink) }
