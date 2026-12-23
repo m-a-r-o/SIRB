@@ -1457,7 +1457,8 @@ function updateProgress() {
     const rp = $('rp-' + L_.id), r = S.routes?.[L_.id];
     if (rp) {
       const html = !r ? '' : `<b>${esc(r.phase[0].toUpperCase() + r.phase.slice(1))}</b>${r.note ? ': ' + esc(r.note) : ''}` + (r.can_land ? ` <button class="sm primary" data-l="${L_.id}" data-a="landswarm"
-        data-tip="Land the swarm|One at a time, each at its own launch spot. A drone the pilot has taken is left alone.">Land the swarm</button>` : '');
+        data-tip="Land the swarm|One at a time, each at its own launch spot. A drone the pilot has taken is left alone.">Land the swarm</button>` : '') + (r.can_continue ? ` <button class="sm primary" data-l="${L_.id}" data-a="formup"
+        data-tip="Continue|The followers carry on into formation from where they are holding.">Continue</button>` : '');
       if (rp._html !== html) rp.innerHTML = rp._html = html;
     }
     const pr = S.progress[L_.id] || {};
@@ -1500,6 +1501,7 @@ $('layers').addEventListener('click', async (e) => {
       () => call('drop_failed', { layer_id: L_.id }), 'Leave out');
   }
   else if (a === 'launch') askLaunch(L_, b);
+  else if (a === 'formup') confirmBox('Continue into formation? The followers move from where they are holding.', () => call('route_continue', { layer_id: L_.id }), 'Continue');
   else if (a === 'landswarm') confirmBox('Land the swarm one at a time, each at its own launch spot?', () => call('route_land', { layer_id: L_.id }), 'Land the swarm');
   else if (a === 'abort') confirmBox(`Stop '${L_.name}' and send its drones home (RTL)?`, () => call('abort', { layer_id: L_.id }), 'Stop and RTL');
 });

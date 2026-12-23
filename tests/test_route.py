@@ -1,6 +1,7 @@
 """Waypoint flights: planning, and the whole flight in the Fast simulator."""
 import asyncio
 import math
+from types import SimpleNamespace
 
 import pytest
 
@@ -133,6 +134,7 @@ async def test_whole_flight(n):
         await reach(rig, L, "flying the route")
         assert rig.v(1).mode == AUTO and all(rig.v(s).mode == GUIDED for s in rig.ids[1:])
         await rig.finish(L, 90)
+        await asyncio.sleep(0.2)                        # let it see the last landing
         w.task.cancel()
         assert w.closest >= 3 and w.landing == 1 and w.order[-1] == 1 and len(w.order) == n
         assert max(at_home(rig)) < 1.5
@@ -168,6 +170,7 @@ async def test_pause_and_resume_the_swarm():
         await rig.safety.resume({"type": "fleet"})
         assert await wait_for(lambda: all(c[s].cam_dist == 10 for s in rig.ids), 8)
         await rig.finish(L, 90)
+        await asyncio.sleep(0.2)                        # let it see the last landing
         w.task.cancel()
         assert w.closest >= 3 and max(at_home(rig)) < 1.5
 
@@ -245,3 +248,37 @@ async def test_a_failed_take_off_leaves_the_others_hovering_to_land():
         assert "Drone 3" in rig.routes.runs[L.id].note and rig.v(1).airborne and rig.v(2).airborne
         rig.routes.land(L.id)
         assert await wait_for(lambda: L.status == "done", 60) and not rig.v(1).armed
+
+
+@pytest.mark.asyncio
+async def test_stopped_while_forming_up_waits_for_continue():
+    """The formation can stop on the way to its slots when two drones get too close. The leader waits, the plan
+    says why, and Continue carries on. The formation is a stand-in, so this holds whichever version is installed."""
+    async with Rig("fast", 3, speedup=5) as rig:
+        L = rig.route(ROUTE, photos_by="leader")
+        await rig.write(L)
+        await rig.tasks.launch(L.id)
+        routes = rig.tasks.flyers["Waypoints"]
+        assert await wait_for(lambda: routes.runs[L.id].behavior, 40)
+        run = rig.behaviors.runs[routes.runs[L.id].behavior]
+        real = run.behavior
+
+        class Stuck:
+            forming, change = True, SimpleNamespace(state="frozen", reason="#2 and #3 too close")
+
+            def form_up(self, swarm):
+                run.behavior = real
+                return {"started": True}
+
+            def __getattr__(self, k):
+                return getattr(real, k)
+        run.behavior = Stuck()
+        assert routes.status()[L.id]["can_continue"] and "too close" in routes.status()[L.id]["note"]
+        await asyncio.sleep(4)
+        assert routes.runs[L.id].phase == "forming up" and rig.v(1).mode == GUIDED
+        routes.carry_on(L.id)
+        assert not routes.status()[L.id]["can_continue"]
+        with pytest.raises(ValueError, match="not waiting"):
+            routes.carry_on(L.id)
+        await rig.finish(L, 90)
+        assert max(at_home(rig)) < 1.5

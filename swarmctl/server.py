@@ -231,6 +231,8 @@ class Server:
                                      m.values()), rev=r.get("rev"))
         if op == "route_land":
             return self.routes.land(r["layer_id"])
+        if op == "route_continue":
+            return self.routes.carry_on(r["layer_id"])
         if op == "abort":
             return await t.abort(r["layer_id"])
         # ---- connections

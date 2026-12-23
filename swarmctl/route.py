@@ -305,7 +305,31 @@ class Routes:
         safety.hooks_recall.append(self._on_recall)
 
     def status(self) -> dict:
-        return {k: r.status() for k, r in self.runs.items()}
+        out = {}
+        for k, r in self.runs.items():
+            out[k] = st = {**r.status(), "can_continue": False}
+            if why := self._frozen(r):
+                st.update(note=f"followers are holding: {why}", can_continue=True)
+        return out
+
+    def _frozen(self, R) -> str:
+        """Why the followers stopped on their way into formation, or "" while nothing is stuck."""
+        run = self.beh.runs.get(R.behavior) if R.behavior else None
+        if run is None or run.state != "running" or not getattr(run.behavior, "forming", False):
+            return ""
+        c = run.behavior.change
+        return (c.reason or "no safe path") if c.state == "frozen" else ""
+
+    def carry_on(self, layer_id: str) -> dict:
+        """Continue flying into formation, from where the followers are holding now."""
+        R = self.runs.get(layer_id)
+        if R is None or not self._frozen(R):
+            raise ValueError("The swarm is not waiting to form up")
+        run = self.beh.runs[R.behavior]
+        res = run.behavior.form_up(run)
+        if not res.get("started"):
+            raise ValueError("; ".join(res.get("problems") or ["There is no safe path yet"]))
+        return {"started": True}
 
     def owns(self, layer_id: str) -> bool:
         return layer_id in self.runs
@@ -542,14 +566,15 @@ class Routes:
             await self._in_place(R, run)
 
     async def _in_place(self, R, run, tol=1.5, timeout=90):
-        """Wait until every follower has been in its slot for 2 s."""
+        """Wait until every follower has finished forming up and been in its slot for 2 s."""
         good, left = 0, timeout / 0.25
         while left > 0:
             self._check_formation(R)
-            if not any(self.core.vehicles[s].paused for s in run.member_ids if s not in run.dropped):
+            if not self._frozen(R) and not any(self.core.vehicles[s].paused for s in run.member_ids if s not in run.dropped):
                 left -= 1
                 errs = [f["error_m"] for f in run.status()["followers"] if f["state"] == "following"]
-                good = good + 1 if errs and all(e is not None and e < tol for e in errs) else 0
+                there = errs and not getattr(run.behavior, "forming", False)
+                good = good + 1 if there and all(e is not None and e < tol for e in errs) else 0
                 if good >= 8 or not errs:
                     return
             await asyncio.sleep(0.25)
