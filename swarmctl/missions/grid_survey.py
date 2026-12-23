@@ -4,6 +4,7 @@ from swarmctl.missions import MissionType, Param, items as mi
 
 class GridSurvey(MissionType):
     name = "Grid survey"
+    hidden = True               # replaced by Photo grid; kept so older saved plans and scripts still work
     description = "Parallel lanes across the area, for mapping and multispectral imaging."
 
     altitude = Param(float, 40.0, unit="m", min=5, max=120, help="Survey height above launch")
