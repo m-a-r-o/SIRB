@@ -690,5 +690,5 @@ function draftRole(id) {
   if ($('tab-swarm').hidden || !editing() || step===STEP.ready || !initialized) return '';
   return id===FM.leader ? 'leader' : FM.followers.has(id) ? 'follower' : '';
 }
-return {visit,update,disconnect,renderBehaviorTypes,draftRole};
+return {visit,update,disconnect,renderBehaviorTypes,draftRole,shapeOffsets};
 }
