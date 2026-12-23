@@ -11,6 +11,7 @@ import asyncio
 import json
 from shapely.geometry import Polygon
 
+from . import commands as cmds, photos
 from . import planner as P
 from .geo import distance_m
 from .missions import REGISTRY
@@ -41,23 +42,33 @@ def _layer_from_dict(d: dict) -> P.Layer:
     L.missions = {int(k): [P.MissionItem(**i) for i in v] for k, v in d["missions"].items()}
     L.fences = {int(k): v for k, v in d["fences"].items()}
     L.stats = {int(k): v for k, v in d["stats"].items()}
-    L.warnings = d.get("warnings", [])
+    L.warnings, L.info = d.get("warnings", []), d.get("info", {})
     return L
 
 
 def mission_tuples(items: list[P.MissionItem], home) -> list[tuple]:
-    out = [(0, P.NAV_WAYPOINT, 0, 0, 0, 0, int(home[0] * 1e7), int(home[1] * 1e7), 0.0)]  # seq 0 = home
+    out = [(0, P.NAV_WAYPOINT, 0, 0, 0, 0, round(home[0] * 1e7), round(home[1] * 1e7), 0.0)]  # seq 0 = home
     for i in items:
-        out.append((i.frame, i.command, i.p1, i.p2, i.p3, i.p4, int(i.lat * 1e7), int(i.lon * 1e7), float(i.alt)))
+        x, y = (int(i.lat), int(i.lon)) if i.raw else (round(i.lat * 1e7), round(i.lon * 1e7))
+        out.append((i.frame, i.command, i.p1, i.p2, i.p3, i.p4, x, y, float(i.alt)))
     return out
 
 
 def _same(a: tuple, b: tuple) -> bool:
-    if a[1] != b[1]:
-        return False
-    if a[1] in (P.NAV_WAYPOINT, P.NAV_LAND, P.NAV_LOITER_TIME, P.FENCE_INCLUSION, P.FENCE_EXCLUSION):
-        return abs(a[6] - b[6]) <= 1 and abs(a[7] - b[7]) <= 1 and abs(a[8] - b[8]) < 0.05
-    return True
+    """Is `b`, read back from the drone, what ArduPilot stores for `a`? Compares the command, the frame and
+    all seven values (see commands.stored for the whole numbers and dropped fields ArduPilot makes)."""
+    return not cmds.difference(a, b)
+
+
+def readback_problem(sent: list[tuple], back: list[tuple]) -> str:
+    """'' when the whole mission came back right, else the first thing that is wrong. Item 0 is home,
+    which the drone sets itself."""
+    if len(back) != len(sent):
+        return f"read-back did not match: {len(back)} items instead of {len(sent)}"
+    for n, (a, b) in enumerate(zip(sent[1:], back[1:]), 1):
+        if why := cmds.difference(a, b):
+            return f"read-back did not match at item {n} ({cmds.label(a[1])}): {why}"
+    return ""
 
 
 class TaskEngine:
@@ -66,6 +77,7 @@ class TaskEngine:
         self.safety = safety
         self.transit_base, self.transit_step, self.transit_levels = transit_base, transit_step, transit_levels
         self.layers: dict[str, P.Layer] = {}
+        self.flyers: dict[str, object] = {}     # mission type -> what flies it, when it isn't one mission per drone (route.py)
         self.version = 0
         for d in core._load_json("plans.json", []):
             try:
@@ -105,11 +117,16 @@ class TaskEngine:
             raise ValueError(f"Unknown mission type {mission_type}")
         mission = REGISTRY[mission_type](**params)
         opts = P.launch_options(launch)
-        if len(area) < 3:
-            raise ValueError("Draw the area first")
+        if mission.needs_area:
+            if len(area) < 3:
+                raise ValueError("Draw the area first")
+            centre = list(Polygon(area).centroid.coords)[0]
+        else:
+            if not mission.points:
+                raise ValueError("Click at least two points on the map")
+            centre = float(mission.points[0]["lat"]), float(mission.points[0]["lon"])
         if not drones:
             raise ValueError("Pick at least one drone")
-        centre = list(Polygon(area).centroid.coords)[0]
         infos = []
         for s in drones:
             v = self.core.vehicles.get(int(s))
@@ -120,12 +137,15 @@ class TaskEngine:
                 raise ValueError(f"Drone {s} has no position yet")
             far = distance_m(home[0], home[1], centre[0], centre[1])
             if far > MAX_REACH_M:
-                raise ValueError(f"The area is {far / 1000:.1f} km from {v.name}'s home "
+                raise ValueError(f"The {'area' if mission.needs_area else 'route'} is {far / 1000:.1f} km from {v.name}'s home "
                                  f"(limit {MAX_REACH_M / 1000:.0f} km). Draw it near the drones.")
             infos.append(P.DroneInfo(int(s), home, weight=float(v.profile.get("endurance_min") or 1.0),
                                      transit_alt=self.transit_alt(int(s)), profile=v.profile))
-        L = P.plan_layer(kind=kind, mission=mission, params=mission.values(), area=area, nofly=nofly,
-                         drones=infos, name=name)
+        if mission.plan_layer:
+            L = mission.plan_layer(kind=kind, area=area, nofly=nofly, drones=infos, name=name)
+        else:
+            L = P.plan_layer(kind=kind, mission=mission, params=mission.values(), area=area, nofly=nofly,
+                             drones=infos, name=name)
         L.launch = opts
         if opts["landing"] != "finish":
             # long enough for every other drone of the plan to land first (about a minute each)
@@ -175,9 +195,13 @@ class TaskEngine:
 
     def _check(self, new: P.Layer):
         """Separation and overlap checks against every other active layer."""
-        paths = {}
+        paths, together = {}, []
         for L in list(self.layers.values()) + [new]:
             if L.status not in ACTIVE:
+                continue
+            if L.info.get("paths"):            # flown together in formation, which is checked when it is planned
+                paths.update({s: L.info["paths"][str(s)] for s in L.drones})
+                together.append(set(L.drones))
                 continue
             for s, items in L.missions.items():
                 v = self.core.vehicles.get(s)
@@ -195,7 +219,7 @@ class TaskEngine:
         opts = new.launch or P.launch_options(None)
         starts = P.launch_offsets(new.drones, opts, speed, {s: self.transit_alt(s) for s in new.drones})
         new.warnings += [w for w in P.separation_check(paths, speed=speed, starts=starts,
-                                                       landing_queued=opts["landing"] != "finish")
+                                                       landing_queued=opts["landing"] != "finish", together=together)
                          if any(f" {s} " in f" {w.replace(',', ' ')} " for s in new.drones)]
         a = Polygon(new.area)
         for L in self.layers.values():
@@ -288,14 +312,20 @@ class TaskEngine:
                             return s, reason
                         home = v.home or (v.lat, v.lon)
                     items = mission_tuples(L.missions[s], home)
-                    step(s, "mission", 0, len(items))
-                    await self.core.upload_mission(s, items, 0, progress=lambda n, of: step(s, "mission", n, of))
-                    step(s, "readback", 0, len(items))
-                    back = await self.core.download_mission(s, 0, progress=lambda n, of: step(s, "readback", n, of))
-                    if len(back) != len(items) or not all(_same(a, b) for a, b in zip(items[1:], back[1:])):
-                        return s, "read-back did not match"
+                    if not L.missions[s]:         # a follower flies in formation and has no mission of its own
+                        items = []
+                    if items:
+                        step(s, "mission", 0, len(items))
+                        await self.core.upload_mission(s, items, 0, progress=lambda n, of: step(s, "mission", n, of))
+                        step(s, "readback", 0, len(items))
+                        back = await self.core.download_mission(s, 0, progress=lambda n, of: step(s, "readback", n, of))
+                        if why := readback_problem(items, back):
+                            return s, why
                     step(s, "params")
-                    await self.core.param_set(s, "RTL_ALT", self.transit_alt(s) * 100)
+                    # ArduCopter 4.7 renamed RTL_ALT (cm) to RTL_ALT_M (m)
+                    if not await self.core.param_set(s, "RTL_ALT", self.transit_alt(s) * 100) and \
+                            not await self.core.param_set(s, "RTL_ALT_M", self.transit_alt(s)):
+                        return s, "the return height (RTL_ALT) was not confirmed. Write again"
                 except Exception as e:
                     return s, str(e) or type(e).__name__
             v.task, v.task_state, v.excluded = L.id, "uploaded", ""
@@ -342,7 +372,19 @@ class TaskEngine:
         return {"dropped": sorted(bad)}
 
     # ------------------------------------------------------------- flying
-    async def launch(self, layer_id: str, stagger_s: float | None = None) -> dict:
+    async def camera_check(self, layer_id: str) -> dict[int, list[str]]:
+        """What is missing in ArduPilot, per drone, for this plan's camera, gimbal, servo and relay commands."""
+        L = self.layers[layer_id]
+        ids = [s for s in L.drones if s in self.core.vehicles]
+        flyer = self.flyers.get(L.mission_type)
+
+        def job(s):
+            items, guided = flyer.camera_items(L, s) if flyer else (L.missions.get(s, []), False)
+            return photos.setup_problems(self.core, s, items, guided=guided)
+        res = await asyncio.gather(*(job(s) for s in ids))
+        return {s: why for s, why in zip(ids, res) if why}
+
+    async def launch(self, layer_id: str, stagger_s: float | None = None, skip_camera: bool = False) -> dict:
         L = self.layers[layer_id]
         if L.status != "uploaded":
             raise ValueError("Write and verify the mission first")
@@ -351,12 +393,25 @@ class TaskEngine:
             problem = self.start_problem(v) if v else "Missing drone"
             if problem:
                 raise ValueError(f"Drone {s} - {problem}")
+        flyer = self.flyers.get(L.mission_type)
+        if flyer and (problem := flyer.launch_problem(L)):
+            raise ValueError(problem)
+        if not skip_camera and (missing := await self.camera_check(layer_id)):
+            raise ValueError("; ".join(f"Drone {s} - {why[0]}" for s, why in missing.items()))
+        if L.status != "uploaded":                # launched twice while the cameras were being checked
+            raise ValueError("The plan changed while the cameras were being checked. Try again")
+        for s in L.drones:
+            self.core.vehicles[s].photos.clear()
         o = dict(L.launch or P.launch_options(None))
         if stagger_s is not None:                 # explicit gap (tests, scripts)
             o.update(takeoff="gap", gap_s=float(stagger_s))
         L.status = "running"
         self._landq.pop(L.id, None)
         self._changed()
+        if flyer:
+            self.core.event("info", f"Launching '{L.name}'")
+            flyer.start(L)
+            return {"ok": True}
         order = list(L.drones)
         for k, s in enumerate(order):
             if o["takeoff"] == "waves":
@@ -570,8 +625,8 @@ class TaskEngine:
     async def _loop(self):
         while True:
             await asyncio.sleep(0.5)
-            for L in self.layers.values():
-                if L.status != "running":
+            for L in list(self.layers.values()):
+                if L.status != "running" or L.mission_type in self.flyers:
                     continue
                 await self._landing_queue(L)
                 states = []
