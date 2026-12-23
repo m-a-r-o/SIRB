@@ -845,16 +845,17 @@ function renderLaunchUI() {
   const o = S.draft.launch = { ...(S.launchDefaults || {}), ...S.draft.launch }, route = S.draft.type === 'waypoints';
   // a formation climbs straight up and lands one at a time, so those two choices are made already
   $('loDist').hidden = $('loLandingW').hidden = route; $('rtLandNote').hidden = !route;
-  if (route && o.takeoff === 'distance') o.takeoff = 'gap';
-  $('loTakeoff').value = o.takeoff; $('loLanding').value = o.landing;
+  const takeoff = route && o.takeoff === 'distance' ? 'gap' : o.takeoff;      // shown only: the grids keep their own choice
+  $('loTakeoff').value = takeoff; $('loLanding').value = o.landing;
   for (const [id, k] of Object.entries(LO_FIELDS)) $(id).value = o[k] ?? '';
-  $('loGapW').hidden = o.takeoff !== 'gap';
-  $('loWaveW').hidden = $('loWaveGapW').hidden = o.takeoff !== 'waves';
-  $('loClearW').hidden = o.takeoff !== 'distance';
+  $('loGapW').hidden = takeoff !== 'gap';
+  $('loWaveW').hidden = $('loWaveGapW').hidden = takeoff !== 'waves';
+  $('loClearW').hidden = takeoff !== 'distance';
 }
 ['loTakeoff', 'loLanding', ...Object.keys(LO_FIELDS)].forEach(id => $(id).addEventListener('input', () => {
   const o = S.draft.launch;
-  o.takeoff = $('loTakeoff').value; o.landing = $('loLanding').value;
+  if (id === 'loTakeoff') o.takeoff = $('loTakeoff').value;
+  o.landing = $('loLanding').value;
   for (const [i, k] of Object.entries(LO_FIELDS)) o[k] = $(i).value === '' ? S.launchDefaults?.[k] : +$(i).value;
   renderLaunchUI(); touch();
 }));
