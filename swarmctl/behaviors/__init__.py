@@ -99,6 +99,10 @@ class Behavior:
     def on_leader_lost(self, swarm):
         """Called when the leader's position is lost, before followers are told to hold."""
 
+    def preview(self, swarm) -> dict | None:
+        """What starting would do from where the drones are now, for the check before Start: `problems` that
+        rule it out, and `paths` for the map. None if there is nothing to say. Commands nothing."""
+
     def live(self, swarm) -> dict:
         """Extra state for the UI while the behavior runs."""
         return {}
@@ -133,11 +137,11 @@ class BehaviorRun:
     _ids = itertools.count(1)
 
     def __init__(self, engine, behavior: Behavior, leader: int | None, followers: list[int],
-                 offsets: dict[int, tuple[float, float, float]]):
+                 offsets: dict[int, tuple[float, float, float]], run_id: str | None = None):
         self.engine = engine
         self.core = engine.core
         self.behavior = behavior
-        self.id = f"b{next(self._ids)}"
+        self.id = run_id or f"b{next(self._ids)}"
         self.leader_id = leader
         self.member_ids = list(followers)
         self.offsets = offsets
@@ -150,6 +154,7 @@ class BehaviorRun:
         self.time = 0.0                       # behavior time: frozen while the whole run is paused
         self.dropped: dict[int, str] = {}
         self.targets: dict[int, tuple] = {}   # sysid -> (lat, lon, alt) last sent, for the UI
+        self.goals: dict[int, tuple] = {}     # while forming up: the final slots, which errors are measured from
         self.task: asyncio.Task | None = None
         self.leader_lost_since: float | None = None
         self.leader_was_airborne = False
@@ -234,7 +239,7 @@ class BehaviorRun:
         fl = []
         for s in self.member_ids:
             v = self.core.vehicles.get(s)
-            t = self.targets.get(s)
+            t = self.goals.get(s) or self.targets.get(s)
             err = None
             if v and t and v.lat is not None:
                 err = round(math.hypot(distance_m(v.lat, v.lon, t[0], t[1]), v.alt - t[2]), 1)
@@ -326,6 +331,12 @@ class BehaviorEngine:
                         f"Drone {followers[k - (1 if cls.uses_leader else 0)]}"
                     why.append(f"{who(i)} and {who(j)} are less than {MIN_SEPARATION_M:.0f} m apart in the formation")
         return why
+
+    def preview(self, kind, params, leader, followers, offsets) -> dict | None:
+        """The flight into formation, planned from where the drones are. Call check() first."""
+        beh = BEHAVIORS[kind](**params)
+        offsets = {int(k): tuple(float(x) for x in v) for k, v in offsets.items()}
+        return beh.preview(BehaviorRun(self, beh, leader, followers, offsets, run_id="preview"))
 
     # ------------------------------------------------------------ start / stop
     async def start(self, kind: str, params: dict, leader: int | None, followers: list[int],

@@ -18,6 +18,7 @@ def station():
     })
     safety = SimpleNamespace(hooks_pause=[], hooks_resume=[])
     behaviors = BehaviorEngine(core, safety)
+    behaviors.preview = lambda *a: {"problems": [], "paths": []}
     behaviors.start = AsyncMock(return_value={"started": True, "id": "b1"})
     return SimpleNamespace(core=core, safety=safety, tasks=None, flight=AsyncMock(),
                            sim=SimpleNamespace(sysids=[4, 5, 6]), behaviors=behaviors)
@@ -105,3 +106,12 @@ async def test_shape_change_names_the_run_apart_from_the_message():
     s.behaviors.runs["b1"].behavior = object()          # any other behavior
     await Server._handle(s, ws, {"id": 9, "op": "beh_shape", "run": "b1", "shape": "diamond"})
     assert not sent[-1]["ok"]
+
+
+@pytest.mark.asyncio
+async def test_no_safe_way_into_position_does_not_start():
+    s = station()
+    s.behaviors.preview = lambda *a: {"problems": ["No safe path. #4 and #6 would pass 0.3 m apart"], "paths": []}
+    r = await Server.dispatch(s, request(op="beh_start"))
+    assert not r["started"] and "No safe path" in r["problems"][0]
+    s.behaviors.start.assert_not_awaited()

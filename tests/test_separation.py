@@ -1,4 +1,4 @@
-"""Changing a running formation's shape. The flights use the real Formation behavior on drones with
+"""Forming up after Start, and changing a running formation's shape. The flights use the real Formation behavior on drones with
 position error, radio delay and limited acceleration, and check where the drones really are."""
 import itertools
 import math
@@ -145,7 +145,7 @@ class Flight:
     """A formation in the air on its own clock. Distances are measured between true positions."""
 
     def __init__(self, monkeypatch, n, shape="v", spacing=8.0, seed=0, error=0.4, delay=0.2, up=None, extra=(),
-                 **params):
+                 places=None, **params):
         self.now = 1000.0
         monkeypatch.setattr(time, "monotonic", lambda: self.now)
         self.rng = random.Random(seed)
@@ -157,7 +157,7 @@ class Flight:
         offsets = {i + 2: (*s, (up or {}).get(i + 2, 0.0)) for i, s in enumerate(slots(shape, n - 1, spacing))}
         self.copters = {1: Copter(1, (0, 0, 20), self.rng, error)}
         for i, (r, f, u) in offsets.items():
-            self.copters[i] = Copter(i, (r, f, 20 + u), self.rng, error)
+            self.copters[i] = Copter(i, (places or {}).get(i, (r, f, 20 + u)), self.rng, error)
         for i, pos in extra:
             self.copters[i] = Copter(i, pos, self.rng, error)
         self.vehicles = {}
@@ -171,6 +171,8 @@ class Flight:
         self.run = BehaviorRun(SimpleNamespace(core=core), self.behavior, 1, list(offsets), offsets)
         self.run.state, self.run.layout = "running", {"shape": shape, "spacing": spacing}
         self.behavior.setup(self.run)
+        if places is None:
+            self.behavior.change = None         # already in formation
         self.speed = self.pace = self.heading = self.turning = 0.0
         self.ticks = 0
 
@@ -406,3 +408,161 @@ def test_mission_runs_keep_their_shape(monkeypatch):
     f = Flight(monkeypatch, 3)
     f.run.mission = "plan-1"
     assert not f.change("line")["started"] and f.behavior.live(f.run) == {}
+
+
+# ---------------------------------------------------------------- forming up after Start
+def row(rng, n, apart):
+    """Followers hovering in a line on both sides of the leader, as after taking off, in random order."""
+    spots = [apart * (k // 2 + 1) * (1 if k % 2 else -1) for k in range(n - 1)]
+    rng.shuffle(spots)
+    return {i + 2: (x, 0.0, 20.0) for i, x in enumerate(spots)}
+
+
+def form(f, seconds=240):
+    f.closest = math.inf
+    f.fly(seconds, lambda: not f.behavior.forming or f.frozen)
+
+
+def persist(f, tries=8):
+    """Press Continue after every freeze."""
+    form(f)
+    worst, freezes = f.closest, 0
+    while f.frozen and freezes < tries:
+        freezes += 1
+        f.fly(8)
+        worst = min(worst, f.closest)
+        assert f.behavior.form_up(f.run)["started"]
+        form(f)
+        worst = min(worst, f.closest)
+    f.closest = worst
+    return freezes
+
+
+def in_place(f):
+    lead = f.copters[1].pos
+    return all(math.dist(f.copters[i].pos, [a + b for a, b in zip(lead, o)]) < 2.5 for i, o in f.run.offsets.items())
+
+
+def test_two_drones_on_the_wrong_sides(monkeypatch):
+    """Blue belongs on the right and green on the left, but they took off the other way round."""
+    f = Flight(monkeypatch, 3, "v", places={2: (-6, 0, 20), 3: (6, 0, 20)})
+    form(f)
+    f.fly(3)
+    assert not f.behavior.forming and in_place(f) and f.closest >= 2, f.closest
+    assert f.run.offsets == {2: (8, -8, 0), 3: (-8, -8, 0)}         # nobody was given another slot
+    assert f.run.goals == {}
+
+
+@pytest.mark.parametrize("spacing,apart", [(8.0, 6.0), (4.0, 3.0), (8.0, 2.5)])
+@pytest.mark.parametrize("n", range(2, 11))
+def test_forming_up_from_a_line_in_any_order(n, spacing, apart, monkeypatch):
+    """The launch line may be tighter than the 3 m between slots: that can take a few freezes, never a near miss."""
+    worst, most = math.inf, 0
+    for k, shape in enumerate([*SHAPES] * 4):
+        f = Flight(monkeypatch, n, shape, spacing, seed=100 * n + k, places=row(random.Random(100 * n + k), n, apart))
+        freezes = persist(f)
+        worst, most = min(worst, f.closest), max(most, freezes)
+        assert worst >= HARD_MIN_M, (shape, k, worst)
+        assert not f.behavior.forming and in_place(f), (shape, k)
+        assert not freezes or apart < 6 or freezes == 1
+    print(f"{n} drones, {spacing:g} m, {apart:g} m line: smallest {worst:.2f} m, at most {most} freezes")
+
+
+def test_forming_up_while_the_leader_flies_and_turns(monkeypatch):
+    for seed in range(12):
+        f = Flight(monkeypatch, 5, "v", seed=seed, places=row(random.Random(seed), 5, 6))
+        f.speed, f.turning = MOTION[seed % 4]
+        form(f)
+        assert f.closest >= HARD_MIN_M, (seed, f.closest)
+
+
+def test_starting_too_close_backs_off_first(monkeypatch):
+    f = Flight(monkeypatch, 3, "v", error=0.2, places={2: (6, 0, 20), 3: (7.5, 0, 20)})
+    persist(f)
+    assert in_place(f) and f.closest >= HARD_MIN_M, f.closest
+
+
+def test_errors_are_measured_from_the_final_slot(monkeypatch):
+    """Whatever waits for the formation (routes, missions) must not see the planned path as arrival."""
+    f = Flight(monkeypatch, 3, "v", places={2: (-6, 0, 20), 3: (6, 0, 20)})
+    f.fly(3)
+    assert f.behavior.live(f.run)["join"]["state"] == "moving"
+    assert all(d["error_m"] > 8 for d in f.run.status()["followers"])
+
+
+def test_no_safe_path_holds_everyone(monkeypatch):
+    f = Flight(monkeypatch, 3, "v", min_alt=19.5, places={2: (-6, 0, 20.2), 3: (6, 0, 20.2)}, error=0)
+    monkeypatch.setattr("swarmctl.behaviors.formation.MAX_ALT", 20.8)
+    assert "No safe path" in f.behavior.preview(f.run)["problems"][0]
+    before = {i: list(f.copters[i].pos) for i in (2, 3)}
+    f.fly(30)
+    assert f.frozen and "No safe path" in f.behavior.change.reason
+    assert all(math.dist(f.copters[i].pos, p) < 1 for i, p in before.items())
+    assert not f.behavior.form_up(f.run)["started"]
+
+
+def test_pilot_takeover_while_forming_up(monkeypatch):
+    f = Flight(monkeypatch, 4, "v", places={2: (-6, 0, 20), 3: (6, 0, 20), 4: (12, 0, 20)})
+    f.fly(6)
+    f.copters[3].obeys = False
+    f.vehicles[3].mode, f.vehicles[3].excluded = LOITER, "LOITER by pilot or failsafe"
+    f.commanded.clear()
+    f.run.drop(3, f.vehicles[3].excluded)
+    assert f.frozen and "forming up stopped" in f.events[-1][1]
+    f.fly(10)
+    assert f.behavior.form_up(f.run)["started"]
+    form(f)
+    assert 3 not in f.commanded and f.closest >= HARD_MIN_M and not f.behavior.forming
+
+
+def test_a_resumed_drone_does_not_dash_back(monkeypatch):
+    f = Flight(monkeypatch, 3, "v")
+    f.fly(2)
+    f.copters[2].pos[:2] = [-14, -8]        # blown to the far side of drone 3 while paused
+    f.behavior.on_resume(f.run, [2])
+    assert f.behavior.forming
+    persist(f)
+    assert in_place(f) and f.closest >= HARD_MIN_M, f.closest
+
+
+def test_preview_before_start(monkeypatch):
+    f = Flight(monkeypatch, 3, "v", places={2: (-6, 0, 20), 3: (6, 0, 20)})
+    for i in (2, 3):
+        f.vehicles[i].mode = LOITER         # not taken into GUIDED until Start
+    r = f.behavior.preview(f.run)
+    assert not r["problems"] and r["by_height"] and r["gap"] >= 2 and len(r["paths"]) == 2
+    assert not f.commanded
+
+
+def test_already_in_place(monkeypatch):
+    f = Flight(monkeypatch, 4, "v", places={})
+    f.fly(15, lambda: not f.behavior.forming)
+    assert not f.behavior.forming and in_place(f)
+
+
+@pytest.mark.parametrize("joining", [True, False])
+def test_followers_stay_up_when_the_leader_lands(joining, monkeypatch):
+    f = Flight(monkeypatch, 4, "v", places={2: (-6, 0, 20), 3: (6, 0, 20), 4: (12, 0, 20)} if joining else None)
+    f.fly(1)
+    if not joining:
+        assert f.change("line")["started"]
+    f.fly(3)
+    lead, lowest = f.copters[1], math.inf
+    for _ in range(400):                # comes down at 1.5 m/s and stays on the ground
+        lead.pos[2] = max(0.0, lead.pos[2] - 0.15)
+        lead.vel[2] = -1.5 if lead.pos[2] else 0.0
+        lead.obeys = False
+        f.fly(0.1)
+        lowest = min(lowest, *(f.copters[i].pos[2] for i in (2, 3, 4)))
+    assert lowest > f.behavior.min_alt - 1, lowest
+    assert f.closest >= HARD_MIN_M
+
+
+def test_forming_up_around_a_leader_on_the_ground(monkeypatch):
+    f = Flight(monkeypatch, 3, "v", places={2: (-6, 0, 10), 3: (6, 0, 10)})
+    lead = f.copters[1]
+    lead.pos[2], lead.obeys, f.vehicles[1].alt = 0.0, False, 0.0
+    persist(f)
+    f.fly(2)
+    assert not f.behavior.forming and f.closest >= HARD_MIN_M
+    assert all(f.copters[i].pos[2] > f.behavior.min_alt - 1 for i in (2, 3))

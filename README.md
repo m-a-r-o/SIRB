@@ -189,6 +189,18 @@ Take off, check and start in steps 4 and 5. The Fast leader starts when the foll
 | Needs | the laptop and links up | the laptop relaying the leader's position (with one radio per drone, followers can't hear the leader directly) |
 | Tested in SITL | holds within 2 m at 5 m/s cruise | within 2 m at cruise, settles within 1 m |
 
+#### Flying into position
+
+After **Start formation**, a **Formation (ground-driven)** does not send the followers straight to their places, because they may be lined up in another order than on the screen.
+
+* Everyone holds until steady. Then each path is planned from where the drone really is, and all of them fly slowly and arrive together. Each drone goes to the place you gave it.
+* The plan keeps every pair 2 m or more apart, including the leader and other drones nearby. If paths cross, drones separate by height, cross, then go to their final heights. If there is no safe plan, the formation does not start and the drones in conflict are named.
+* **Check and start** draws the paths on the map and shows the closest pass.
+* A pair heading below 2 m stops everyone, as in a shape change below. So does a stale position, a lost link, Pause or a pilot taking over. **Continue** plans again from where the drones are. A resumed drone rejoins the same way.
+* Take off at least 6 m apart. Closer than about 3 m, GPS error alone can stop the move several times.
+
+**Formation (onboard FOLLOW)** has none of this: ArduPilot flies each drone straight to its place.
+
 #### Changing shape in flight
 
 A running **Formation (ground-driven)** shows a button for each shape: V, line, staggered line, column, echelon right and left, diamond, grid and circle. Hover to see each drone's path on the map. One click starts the change; the leader keeps flying.
@@ -234,7 +246,7 @@ swarmctl/
   safety.py      Pause/Resume, RTL, Land, Kill, pilot-override detection
   flight.py      take off, set mode, disarm, fly here for any group
   behaviors/     live swarm control: formation.py (ground-driven), follow.py (onboard FOLLOW), shapes.py (slots)
-  separation.py  collision checks for a formation changing shape: plain geometry, no MAVLink or UI
+  separation.py  collision checks for forming up and changing shape: plain geometry, no MAVLink or UI
   connections.py saved SiK / UDP / TCP connections, serial port listing
   planner.py     area splitting, lawnmower lanes, no-fly routing, fences, separation check
   tasks.py       plan layers, upload + read-back, staggered launch, progress tracking
@@ -312,7 +324,7 @@ SITL drones can also be started outside the program: `python tools/sitl_fleet.py
 
 ## Not done yet
 
-* Formations haven't flown on real hardware yet (SITL and the fake fleet only). The shape change checks distances; joining when followers start far from their slots, and swinging round when the leader turns sharply between changes, do not yet.
+* Formations haven't flown on real hardware yet (SITL and the fake fleet only). Forming up and shape changes check distances; swinging round when the leader turns sharply in normal flight does not yet.
 * The Windows exe is built and smoke-tested by CI (it starts and finds simulated drones), but nobody has clicked through it on a Windows PC yet. The SITL download link is unverified.
 * Offline map tile cache. The map needs internet; drones and plans still show without it.
 * At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.

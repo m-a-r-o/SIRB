@@ -28,13 +28,13 @@ import math
 import time
 
 from ..geo import LocalFrame, offset_ll
-from ..separation import Drone, Refused, Transition, plan, settled, turn
+from ..separation import Drone, Refused, Transition, plan, settled, stop_closing, turn
 from ..vehicle import GUIDED
 from . import MIN_SEPARATION_M, Behavior, Param, register
 from .shapes import SHAPES, icons, slots
 
 MAX_ALT = 120.0
-STALE_S = 1.5               # during a shape change, positions older than this freeze it
+STALE_S = 1.5               # while forming up or changing shape, positions older than this freeze it
 WATCH_M = 100.0             # drones outside the formation are watched within this distance of it
 
 
@@ -61,8 +61,8 @@ class Formation(Behavior):
     catch_up = Param(float, 3.0, unit="m/s", min=1, max=10, label="Catch-up margin",
                      help="Followers may fly this much faster than the leader's speed cap to regain their slot")
 
-    change: Transition | None = None         # shape change in progress or frozen
-    changing_to = ""
+    change: Transition | None = None         # forming up or changing shape, in progress or frozen
+    changing_to: str | None = ""             # the shape, or None while forming up: everyone to its own slot
     _latency = 0.0
 
     @classmethod
@@ -74,6 +74,8 @@ class Formation(Behavior):
         mode = self.turn_with.lower()
         if not any(k in mode for k in ("leader", "travel", "north")):
             raise ValueError(f"Slots turn with: unknown choice '{self.turn_with}'")
+        # The drones can be anywhere, so nobody flies to its slot until everyone's path is planned.
+        self._form_up(swarm.member_ids)
 
     def _heading(self, L) -> float:
         mode = self.turn_with.lower()
@@ -118,6 +120,36 @@ class Formation(Behavior):
             swarm.goto(f, lat, lon, alt, vel=vel, yaw=fyaw)
         self._learn_latency(L, behind)
 
+    # ------------------------------------------------------------ forming up
+    def _form_up(self, ids):
+        """Hold everyone where they are, then fly each to its own slot along planned paths."""
+        self.changing_to = None
+        self.change = Transition.settle(ids, catch_up=self.catch_up, gain=self.gain, latency=self._latency)
+
+    @property
+    def forming(self) -> bool:
+        return self.change is not None and self.changing_to is None
+
+    def form_up(self, swarm) -> dict:
+        """Continue forming up after a freeze, from where the drones are now."""
+        if not self.forming or self.change.state != "frozen":
+            return self._refusal(["Nothing to continue."])
+        result, p = self._plan(swarm, None)
+        if p is None:
+            return result
+        self._form_up([i for i in swarm.member_ids if i not in swarm.dropped])
+        return {**result, "started": True}
+
+    def preview(self, swarm):
+        if swarm.leader_now() is None:
+            return None
+        result, _ = self._plan(swarm, None, started=False)
+        return result
+
+    def _own_slots(self, swarm, L) -> dict:
+        """Each follower's slot (right, forward, up), raised to the minimum altitude as in normal flight."""
+        return {i: (r, f, max(u, self.min_alt - L.alt)) for i, (r, f, u) in swarm.offsets.items()}
+
     # ------------------------------------------------------------ changing shape in flight
     def _drone(self, v, frame, L, ground, problem="") -> Drone:
         """A vehicle as separation.py sees it: metres from the leader now, using its last velocity.
@@ -134,7 +166,7 @@ class Formation(Behavior):
         return Drone(v.sysid, (x + v.vy * k, y + v.vx * k, v.alt - v.vz * k - L.alt), (v.vy, v.vx, -v.vz),
                      v.amsl - v.alt - ground, problem)
 
-    def _around(self, swarm, L):
+    def _around(self, swarm, L, started=True):
         """(leader, followers by id, drones outside the formation) around the leader's position now."""
         frame, ground = LocalFrame(L.lat, L.lon), swarm.leader.amsl - swarm.leader.alt
         leader = Drone(swarm.leader_id, (0.0, 0.0, 0.0), (L.ve, L.vn, -L.vd),
@@ -145,7 +177,8 @@ class Formation(Behavior):
                 continue
             if v.sysid in swarm.member_ids and v.sysid not in swarm.dropped:
                 why = ("was taken over" if v.excluded else "is paused" if v.paused else
-                       "is not flying in GUIDED" if v.connected and (v.mode != GUIDED or v.flight_state != "Flying")
+                       "is not flying in GUIDED" if started and v.connected and
+                       (v.mode != GUIDED or v.flight_state != "Flying")
                        else "")
                 followers[v.sysid] = self._drone(v, frame, L, ground, why)
             elif v.landed_state != 1 and v.lat is not None:     # not known to be on the ground
@@ -161,9 +194,13 @@ class Formation(Behavior):
     def change_shape(self, swarm, shape: str, commit: bool = True) -> dict:
         """Change to `shape` from where the drones are now. Returns the paths for the map, or the problems
         that rule it out. Without commit it is only a preview."""
+        if self.forming and self.change.state != "frozen":
+            return self._refusal(["Wait until everyone is in place."])
         if commit and self.change and self.change.state != "frozen" and not self.change.arrived:
             return self._refusal(["Wait for the current change to finish."])
-        result, p = self._plan_shape(swarm, shape)
+        if shape not in SHAPES:
+            raise ValueError(f"Unknown shape {shape}")
+        result, p = self._plan(swarm, shape)
         if p is None or not commit:
             return result
         L = swarm.leader_now()
@@ -175,29 +212,35 @@ class Formation(Behavior):
         ready = settled(leader, list(followers.values()))
         self.change = Transition(p, **kw) if ready else Transition.settle(followers, **kw)
         self.changing_to = shape
+        swarm.goals = {}
         swarm.log(f"changing to {SHAPES[shape]}" + (", passing at different heights" if p.by_height else ""))
         return {**result, "started": True}
 
-    def _plan_shape(self, swarm, shape: str):
-        if shape not in SHAPES:
-            raise ValueError(f"Unknown shape {shape}")
+    def _plan(self, swarm, shape: str | None, started=True):
+        """(answer for the UI, Plan or None). `shape` None: everyone to its own slot. Before the formation has
+        started, followers need not be in GUIDED yet."""
         no = lambda *a: (self._refusal(*a), None)
-        if getattr(swarm, "mission", None):
+        if shape and getattr(swarm, "mission", None):
             return no(["This formation is flying a mission planned for its shape."])
         L = swarm.leader_now()
-        if swarm.state != "running" or L is None:
+        if started and swarm.state != "running" or L is None:
             return no(["The leader's position is not available."])
         heading = self._heading(L)
-        leader, followers, others = self._around(swarm, L)
+        leader, followers, others = self._around(swarm, L, started)
         problems = [f"#{d.id} {d.problem}" for d in [leader, *followers.values()] if d.problem]
         problems += [f"#{d.id} nearby {d.problem}" for d in others
                      if d.problem and math.hypot(d.pos[0], d.pos[1]) < self._reach(swarm) + 15]
         if problems or not followers:
             return no(problems or ["No followers to move."])
 
-        spacing = max(MIN_SEPARATION_M, float(swarm.layout.get("spacing") or 8))
-        goal = [(x, y, 0.0) for x, y in slots(shape, len(followers), spacing)]
-        heights = {i: swarm.offsets.get(i, (0, 0, 0))[2] for i in followers}   # everyone keeps its own height
+        own = self._own_slots(swarm, L)
+        if shape:
+            spacing = max(MIN_SEPARATION_M, float(swarm.layout.get("spacing") or 8))
+            goal = [(x, y, 0.0) for x, y in slots(shape, len(followers), spacing)]
+            heights = {i: swarm.offsets.get(i, (0, 0, 0))[2] for i in followers}   # everyone keeps its own height
+        else:
+            goal = [own[i] for i in followers]
+            heights = {i: own[i][2] for i in followers}
         floor, ceiling = self.min_alt - L.alt, MAX_ALT - L.alt
         problems = [f"#{i} would be outside {self.min_alt:g}–{MAX_ALT:g} m above home" for i, z in heights.items()
                     if not floor <= z <= ceiling]
@@ -209,7 +252,7 @@ class Formation(Behavior):
         try:
             p = plan([local(d) for d in followers.values()], goal,
                      [local(leader)] + [local(d, tuple(a - b for a, b in zip(d.vel, leader.vel))) for d in others],
-                     speed=0.6 * self.catch_up, heights=heights, floor=floor, ceiling=ceiling)
+                     speed=0.6 * self.catch_up, heights=heights, floor=floor, ceiling=ceiling, keep=not shape)
         except Refused as e:
             names = [f"#{c.a} and #{c.b} would pass {c.gap:.1f} m apart" for c in e.conflicts]
             return no(["No safe path. " + ", ".join(names[:3])],
@@ -244,28 +287,49 @@ class Formation(Behavior):
         was = change.state
         if was == "settling" and not any(d.problem for d in followers.values()) and \
                 settled(leader, list(followers.values())):
-            result, p = self._plan_shape(swarm, self.changing_to)
+            result, p = self._plan(swarm, self.changing_to)
             if p:
                 self.change = change = Transition(p, catch_up=self.catch_up, heading=heading, gain=self.gain,
                                                   latency=change.latency)
             else:
                 change.freeze(" ".join(result["problems"]))
+        if self.forming:
+            swarm.goals = {i: swarm.slot(L, o, heading) for i, o in self._own_slots(swarm, L).items() if i in followers}
         orders = change.step(dt, leader, followers, others, heading)
         if change.state == "frozen" and was != "frozen":
             self._warn_frozen(swarm)
+        # If the leader comes down, the whole group stays up together, so drones keep the heights between them.
+        lift = max([0.0, *(self.min_alt - L.alt - place[2] for place, _ in orders.values())])
         for i, (place, vel) in orders.items():
+            v, alt = swarm.core.vehicles[i], L.alt + place[2] + lift
+            vel = tuple(a + b for a, b in zip(leader.vel, vel))
+            if lift:        # the speed must not pull it down with the leader either
+                up = max(-self.catch_up, min(self.catch_up, self.gain * (alt - v.alt)))
+                vel = stop_closing(followers[i], (vel[0], vel[1], up), [leader, *followers.values(), *others])
             lat, lon = offset_ll(L.lat, L.lon, place[1], place[0])
-            swarm.goto(swarm.core.vehicles[i], lat, lon, max(L.alt + place[2], self.min_alt),
-                       vel=(leader.vel[1] + vel[1], leader.vel[0] + vel[0], -(leader.vel[2] + vel[2])),
+            swarm.goto(v, lat, lon, alt, vel=(vel[1], vel[0], -vel[2]),
                        yaw=L.heading if self.yaw.lower().startswith("same") else None)
-        if change.state == "done":
+        if change.state == "done" and self.forming:
+            self._formed(swarm, L, change)
+        elif change.state == "done":
             swarm.offsets.update(change.plan.end)
             swarm.layout["shape"] = self.changing_to
             swarm.altitude_revision += 1
             self.change = None
             swarm.log(f"{SHAPES[self.changing_to]} reached. Closest pair {change.min_gap:.1f} m")
 
+    def _formed(self, swarm, L, change):
+        own = self._own_slots(swarm, L)
+        if any(abs(own[i][2] - p[2]) > 0.5 for i, p in change.plan.end.items()):
+            self._form_up(change.plan.end)      # the leader climbed away from the minimum altitude meanwhile
+            return
+        self.change, swarm.goals = None, {}
+        swarm.log(f"everyone in place. Closest pair {change.min_gap:.1f} m")
+
     def _warn_frozen(self, swarm):
+        if self.forming:
+            swarm.log(f"forming up stopped: {self.change.reason}. Followers hold. Continue when it is clear", "warn")
+            return
         swarm.log(f"shape change frozen: {self.change.reason}. Followers keep their places. "
                   "Pick a shape to continue", "warn")
 
@@ -277,6 +341,10 @@ class Formation(Behavior):
     def on_pause(self, swarm, sysids):
         self._freeze(swarm, ", ".join(f"#{s}" for s in sysids) + " paused")
 
+    def on_resume(self, swarm, sysids):
+        if self.change is None:         # it may have drifted, or the formation moved on: no straight dash back
+            self._form_up([i for i in swarm.member_ids if i not in swarm.dropped])
+
     def on_follower_dropped(self, swarm, sysid, reason):
         self._freeze(swarm, f"#{sysid} {reason}")
 
@@ -285,8 +353,12 @@ class Formation(Behavior):
 
     def live(self, swarm):
         c = self.change
+        out = {}
+        if self.forming:
+            out["join"] = {"state": c.state, "progress": round(c.progress, 2), "reason": c.reason}
+            c = None
         if getattr(swarm, "mission", None):
-            return {}
-        return {"shape": swarm.layout.get("shape"),
+            return out
+        return {**out, "shape": swarm.layout.get("shape"),
                 "change": {"to": self.changing_to, "state": c.state, "progress": round(c.progress, 2),
                            "reason": c.reason} if c else None}

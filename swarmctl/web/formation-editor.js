@@ -9,7 +9,7 @@ const guide = createSwarmGuide();
 const FM = {leader:null, followers:new Set(), offsets:{}};
 let ids = [], source = '', sourceIds = [], observed = '', conflict = false;
 let step = STEP.ready, reached = STEP.ready, draftRun = null, ownRun = null, initialized = false, dirty = false, pending = false;
-let revision = 0, pass = '', checking = false, report = [], lastStatus = '', notice = '';
+let revision = 0, pass = '', checking = false, report = [], join = null, lastStatus = '', notice = '';
 let selectedRun = null, stopPending = new Set(), runningKey = '', previous, layoutKey = '';
 let simulatedIds = [];
 let priorRoles = null;
@@ -45,7 +45,7 @@ function reveal() {
 function invalidate(reason = '') {
   revision++; draftRun = null;
   lastStatus = '';
-  checking = false; pass = ''; report = []; notice = reason;
+  checking = false; pass = ''; report = []; join = null; notice = reason;
   if ($('swConfirm').open) $('swConfirm').close();
 }
 function saveLayout() {
@@ -488,6 +488,7 @@ function showEditor() {
     const grounded=mustFly().filter(s=>!flying(S.byId[s]));
     const checkList=report.length?report:grounded.length?['Flight not confirmed · '+grounded.map(name).join(', ')]:[];
     setHtml($('swIssues'),checkList.map(s=>`<div>${esc(s)}</div>`).join(''));
+    showJoin();
     $('swPrepare').hidden=!grounded.length && !(route.value() && S.byId[FM.leader]?.mode!=='GUIDED');
     $('swPrepare').textContent=grounded.length?'Go to take off':'Open Fleet commands';
   }
@@ -502,6 +503,12 @@ function showEditor() {
   $('behCheck').disabled=checking||pending||!!err||!S.online;
   $('behStart').hidden=step!==STEP.check||!pass;
   $('behStart').disabled=pending||!!err||!S.online;
+}
+function showJoin() {
+  setHtml($('swJoin'),!pass ? '' : !join ? '<p class="warn">Paths into position are not checked for this behavior.</p>' :
+    `<div class="member"><span>Closest pass</span><b>${join.gap} m</b></div>
+     <div class="member"><span>Crossing</span><b>${join.by_height?'At different heights':'Not needed'}</b></div>
+     <div class="member"><span>Time to form up</span><b>about ${Math.max(1,join.seconds)} s</b></div>`);
 }
 function navigate(n) {
   if(pending) return;
@@ -525,7 +532,7 @@ $('behCheck').onclick=async()=>{
   checking=false;
   report=r.ok?r.result.problems:[r.error || 'No response. Try again.'];
   if(report.length) notice=report.length+' issue'+(report.length===1?'':'s')+' · review above and check again.';
-  else pass=check;
+  else { pass=check; join=r.result.join; }
   render();
   if(report.length) $('swIssues').scrollIntoView({block:'nearest'});
 };
@@ -584,7 +591,7 @@ function showRuns() {
     stop.disabled=stopPending.has(r.id);
     setHtml(stop,stop.disabled?'Stopping…':'Stop formation');
     shapes.update(card,r);
-    card.querySelector('[data-altitude]').disabled=!!r.live?.change;
+    card.querySelector('[data-altitude]').disabled=!!(r.live?.change || r.live?.join);
     const move=card.querySelector('[data-lead]');
     card.querySelector('.routeState').textContent=r.route?.state||'';
     move.hidden=r.leader==null || r.state!=='running' || !!(r.route && !r.route.finished);
@@ -603,7 +610,7 @@ function showRuns() {
 }
 $('behRuns').onclick=async e=>{
   const b=e.target.closest('button'); if(!b) return;
-  if (b.dataset.altitude || b.dataset.shape) return;
+  if (b.dataset.altitude || b.dataset.shape || b.dataset.continue) return;
   const id=b.dataset.stop||b.dataset.lead, run=runs().find(r=>r.id===id);
   if(!run) return;
   if(b.dataset.lead) {
@@ -649,6 +656,7 @@ $('swConnect').onclick=()=>$('btnConn').click();
 $('swSimulate').onclick=()=>document.querySelector('[data-tab="sim"]').click();
 function render() {
   if($('tab-swarm').hidden || step!==STEP.fly) shapes.leave();
+  if($('tab-swarm').hidden || step!==STEP.check) shapes.showStart(null);
   if($('tab-swarm').hidden) { route.hide(); return; }
   if(editing() && draftRun!==ownRun) { draftRun=null; reached=step; }   // back from a run set up elsewhere
   if(editing() && step>STEP.ready) syncTarget();
@@ -671,6 +679,7 @@ function render() {
   if(editing()) {
     if(lastStatus && (pass||checking||report.length) && lastStatus!==fingerprint()) invalidate('Status changed. Check again.');
     showEditor();
+    if(step===STEP.check) shapes.showStart(join?.paths || null);
   } else showFlightFoot(active);
 }
 function visit() {

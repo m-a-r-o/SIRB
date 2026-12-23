@@ -282,17 +282,19 @@ def _over_and_under(edges, starts, end, slots, others, need, speed, floor, ceili
 
 
 def plan(starts: list[Drone], slots: list[Vec], others: list[Drone], *, speed: float, gap: float = PLAN_GAP_M,
-         heights: dict[int, float] | None = None, floor: float = -math.inf, ceiling: float = math.inf) -> Plan:
+         heights: dict[int, float] | None = None, floor: float = -math.inf, ceiling: float = math.inf,
+         keep: bool = False) -> Plan:
     """Paths from where the drones really are to `slots`, all in the leader's frame.
 
     `others` are the leader, at (0, 0, 0), and any drone outside the group, with its velocity relative to
     the leader. `heights` lets each drone keep its own height whichever slot it gets. Heights stay between
-    `floor` and `ceiling`. Raises Refused, naming the drones in conflict, when no safe path is found.
+    `floor` and `ceiling`. With `keep`, each drone goes to the slot listed for it, in the order of `starts`,
+    even if that makes paths cross. Raises Refused, naming the drones in conflict, when no safe path is found.
     """
     gap = safe_gap(gap)
     flat = [d.pos if heights is None else (d.pos[0], d.pos[1], 0.0) for d in starts]
     goal = slots if heights is None else [(s[0], s[1], 0.0) for s in slots]
-    chosen = {d.id: k for d, k in zip(starts, assign(flat, goal))}
+    chosen = {d.id: k for d, k in zip(starts, range(len(starts)) if keep else assign(flat, goal))}
     end = {i: slots[k] if heights is None else (slots[k][0], slots[k][1], heights[i]) for i, k in chosen.items()}
     direct = Plan([Leg({d.id: d.pos for d in starts}, end, speed)], end, chosen)
     tried = []

@@ -297,9 +297,12 @@ class Server:
                 issue = validate_route(self.sim, ids, leader, r["kind"], route)
                 if issue:
                     problems.append(issue)
-            if problems or op == "beh_check":
-                return {"started": False, "problems": problems}
             params = r.get("params", {})
+            join = None if problems else b.preview(r["kind"], params, leader, followers, offsets)
+            if join:
+                problems = join["problems"]
+            if problems or op == "beh_check":
+                return {"started": False, "problems": problems, "join": join}
 
             def remember(result):
                 if result["started"] and (run := b.runs.get(result["id"])):
@@ -318,6 +321,11 @@ class Server:
                     return {"started": False, "problems": ["Simulation changed. Check again."]}
                 ctrl["routes"][run.id] = FastRoute(run, ctrl["copters"][leader], route)
             return result
+        if op == "beh_continue":
+            run = b.runs.get(r["run"])
+            if run is None or run.state != "running" or not isinstance(run.behavior, Formation):
+                raise ValueError("This formation is not running")
+            return run.behavior.form_up(run)
         if op == "beh_shape":
             run = b.runs.get(r["run"])          # "id" is the message's own id, echoed in the reply
             if run is None or run.state != "running" or not isinstance(run.behavior, Formation):
