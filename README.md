@@ -158,9 +158,9 @@ On connect, swarmctl asks each drone for exactly the telemetry it needs (positio
 
 ## Flying a swarm by hand (Swarm tab)
 
-The **Swarm** tab is a list of seven steps in the order you fly them: get drones ready, choose who flies, choose the shape, take off, check and start, fly together, land. One step is open at a time. A tick marks a finished step, and each closed step shows what was chosen. A step that can't be opened yet says which step comes first.
+The **Swarm** tab is a list of seven steps in the order you fly them: get drones ready, choose who flies, choose the shape, take off, check and start, fly together, land. One step is open at a time. A tick marks a finished step, and each closed step shows what was chosen. Hover over a step that can't be opened yet to see which step comes first.
 
-The first visit shows a short introduction. **Getting started**, under **More for swarms**, reopens it. **Try 3 simulated drones** opens a separate, fixed square exercise with no flight links. The exercise supports a V and a line. The **Simulate** tab creates an editable simulated fleet in the main workspace.
+The first visit shows a short introduction. **Getting started**, under **More**, reopens it. **Try 3 simulated drones** opens a separate, fixed square exercise with no flight links. The exercise supports a V and a line. The **Simulate** tab creates an editable simulated fleet in the main workspace.
 
 **Fleet > Command station** shares its recipient list with **Command target** in the top bar. Click a row or marker to control one drone. Tick boxes to target checked drones or choose a saved group or the whole fleet. Check the names before confirming. Swarm keeps its own member list. [See the operator guide and simulation checks](docs/COMMAND-STATION.md).
 
@@ -176,7 +176,7 @@ Take off, check and start in steps 4 and 5. The Fast leader starts when the foll
 
 1. **Get drones ready** lists the connected drones and links to Connections and the simulator. A formation needs two or more.
 2. **Choose who flies** picks up the current command target. Choose participants and a leader. Changing leaders keeps the same members.
-3. **Choose the shape** previews a preset or a custom layout. Drag the followers to adjust it. Behavior settings are under **Advanced settings**.
+3. **Choose the shape** previews a preset or a custom layout. Drag the followers in the top view to adjust it. **Vertical separation** stacks the followers one above the other, and the side view shows each one's height above or below the leader. Behavior settings are under **Advanced settings**.
 4. **Take off** shows which members are airborne and takes off those still on the ground, after you confirm their names. It uses the formation's members, not the command target. **Open Fleet commands** is there for taking off only some of them.
 5. **Check and start** lists the exact roles. **Check formation** checks links, position, availability and planned spacing. Followers must already be airborne. Check sends no movement commands and does not verify routes. **Review and start** asks once more before anything moves.
 6. **Fly together** shows follower status and distance from the planned position. **Fly leader here…** targets just the current leader. **Stop formation** ends coordination without landing the drones.
@@ -202,7 +202,7 @@ What swarmctl adds over Mission Planner's formation:
 
 1. Try the exact formation in the **Simulate** tab with ArduPilot SITL first.
 2. Every drone has a unique `SYSID_THISMAV`, a working RC transmitter and a pilot, and `FLTMODE` switches that include LOITER. A mode switch on the RC always wins and takes that drone out of the swarm.
-3. Start with 2 drones, 10 m spacing, 1–2 m height steps between followers, and the leader at 2–3 m/s.
+3. Start with 2 drones, 10 m spacing, 1–2 m vertical separation between followers, and the leader at 2–3 m/s.
 4. Check every drone shows a live link chip and "sats" ≥ 10 before take-off.
 5. Know where Pause (spacebar), RTL and Land are before arming.
 

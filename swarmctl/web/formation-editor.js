@@ -222,7 +222,6 @@ function layout() {
   $('fmSpacing').disabled=displayed==='custom';
   $('fmStep').placeholder=[...FM.followers].some(s=>FM.offsets[s]?.[2])?'Custom':'Level';
   drawHeights([{id:FM.leader,z:0,fixed:true},...[...FM.followers].map(id=>({id,z:FM.offsets[id]?.[2]||0}))]);
-  $('stepExample').textContent='Drag a follower vertically or use arrow keys. Heights are offsets from the leader in metres.';
   $('swUndo').disabled=!previous;
   document.querySelectorAll('[data-form]').forEach(b=>{
     b.classList.toggle('on',b.dataset.form===displayed);
@@ -313,7 +312,7 @@ function drawFm() {
     g += `<line class="grid" x1="${m * k}" y1="-50" x2="${m * k}" y2="50"/><line class="grid" x1="-50" y1="${m * k}" x2="50" y2="${m * k}"/>`;
   }
   g += `<line class="ax" x1="0" y1="-50" x2="0" y2="50"/><line class="ax" x1="-50" y1="0" x2="50" y2="0"/>`;
-  g += `<text x="0" y="-46">forward · grid ${stepM} m</text>`;
+  g += `<text x="0" y="-45">↑ forward · ${stepM} m grid</text>`;
   if (FM.leader != null) g += `<path d="M0,-4 L3,3 L0,1.6 L-3,3 Z" fill="${color(FM.leader)}" stroke="currentColor" stroke-width=".4"/><text x="0" y="7.5">${FM.leader} lead</text>`;
   for (const s of fol) {
     const o = FM.offsets[s] || [0, 0, 0];
@@ -374,7 +373,7 @@ function needsReview() {
       if(z<min || z>120) return 'Adjust #'+id+' to stay between '+min+' and 120 m above home.';
     }
   }
-  if(!validLayout()) return 'Enter spacing of at least 3 m and a height step.';
+  if(!validLayout()) return 'Enter spacing of at least 3 m and a valid vertical separation.';
   if ([...$('behParams').querySelectorAll('input[type=number]')].some(i=>!i.validity.valid || i.value===''))
     return 'Review the numbers under Advanced settings.';
   if ([...$('fmTable').querySelectorAll('input')].some(i=>i.value==='' || !i.validity.valid))
@@ -384,7 +383,7 @@ function needsReview() {
 const linked = () => S.vehicles.filter(v=>v.connected);
 const plural = (n, one) => n+' '+one+(n===1?'':'s');
 function blockedAt(n) {
-  if(n===STEP.ready) return linked().length>1 ? '' : 'Connect at least two drones, or start a simulation.';
+  if(n===STEP.ready) return linked().length>1 ? '' : 'Connect at least two drones.';
   return memberError() || (n>=STEP.shape ? needsReview() : '');
 }
 // A planned route also needs the leader in the air. Otherwise a pilot may bring it up later.
@@ -406,7 +405,7 @@ function roster(list, role) {
 }
 function showReady() {
   const on=linked();
-  setHtml($('swReadyList'),on.length ? on.map(v=>`<div class="member"><span><i style="background:${color(v.sysid)}"></i>${esc(v.name)}</span><span>${esc(kind(v.sysid))}</span></div>`).join('') : '<p class="hint">No drones connected yet.</p>');
+  setHtml($('swReadyList'),on.length ? on.map(v=>`<div class="member"><span><i style="background:${color(v.sysid)}"></i>${esc(v.name)}</span><span>${esc(kind(v.sysid))}</span></div>`).join('') : '');
   $('swConnect').classList.toggle('primary',on.length<2);
 }
 function showLaunch() {
@@ -425,8 +424,8 @@ function showLand() {
   const list=landing(), up=toLand(), run=runs().find(r=>participants(r).some(id=>up.includes(id)));
   setHtml($('swDown'),roster(list) || '<p class="hint">No formation members.</p>');
   $('swHome').disabled=$('swLandHere').disabled=!up.length || !!run || !S.online;
-  $('swDownState').textContent=run ? 'Stop the formation in step 6 first. In an emergency use Pause, RTL or Land in the top bar.' :
-    up.length ? plural(up.length,'drone')+' still in the air.' : list.length ? 'No connected member is in the air.' : '';
+  $('swDownState').textContent=run ? 'Stop the formation in step 6 first. In an emergency, use the top bar.' :
+    up.length ? '' : list.length ? 'Nobody is in the air.' : '';
   $('swEndSim').hidden=!S.sim?.running;
 }
 function stepState(n) {
@@ -434,20 +433,20 @@ function stepState(n) {
   const team=run?participants(run):ids, up=team.filter(id=>flying(S.byId[id])).length;
   const past=reached>n && !blockedAt(n), on=linked();
   switch(n) {
-    case STEP.ready: return {done:on.length>1, note:on.length ? on.length+' connected' : 'Connect, or use the simulator'};
+    case STEP.ready: return {done:on.length>1, note:on.length ? on.length+' connected' : ''};
     case STEP.people: return run ? {done:true, note:plural(participants(run).length,'drone')+(run.leader!=null?' · '+name(run.leader)+' leads':'')} :
-      {done:past, lock:on.length||ids.length?'':'After step 1', note:reached>1&&ids.length ? plural(ids.length,'drone')+' · '+name(FM.leader)+' leads' : 'Pick a leader and followers'};
-    case STEP.shape: return {done:past||!!run, lock:!run&&blockedAt(STEP.people)&&'After step 2',
-      note:run&&draftRun!==ownRun ? 'Set for this run' : reached>2 ? shapeLabel()+($('fmShape').value==='custom'?'':' · '+$('fmSpacing').value+' m apart')+(route.value()?' · route':'') : 'Pattern, spacing and heights'};
-    case STEP.launch: return {done:!!run || past&&mustFly().every(id=>flying(S.byId[id])), lock:!run&&blockedAt(STEP.shape)&&'After step 3',
-      note:up ? up+' of '+team.length+' airborne' : run ? 'Took off' : 'Get the followers in the air'};
-    case STEP.check: return {done:!!run, lock:!run&&blockedAt(STEP.shape)&&'After step 3', note:run ? 'Started' : pass ? 'Checks passed' : 'Confirm it is safe, then start'};
-    case STEP.fly: return {done:!!flown, lock:(S.runs||[]).length?'':'After the formation starts',
-      note:active.length ? plural(active.length,'formation')+' running' : flown ? 'Formation '+run.state : 'Move the leader, then stop'};
+      {done:past, lock:on.length||ids.length?'':'Finish step 1 first', note:reached>1&&ids.length ? plural(ids.length,'drone')+' · '+name(FM.leader)+' leads' : ''};
+    case STEP.shape: return {done:past||!!run, lock:!run&&blockedAt(STEP.people)&&'Finish step 2 first',
+      note:run&&draftRun!==ownRun ? 'Set for this run' : reached>2 ? shapeLabel()+($('fmShape').value==='custom'?'':' · '+$('fmSpacing').value+' m apart')+(route.value()?' · route':'') : ''};
+    case STEP.launch: return {done:!!run || past&&mustFly().every(id=>flying(S.byId[id])), lock:!run&&blockedAt(STEP.shape)&&'Finish step 3 first',
+      note:up ? up+' of '+team.length+' airborne' : ''};
+    case STEP.check: return {done:!!run, lock:!run&&blockedAt(STEP.shape)&&'Finish step 3 first', note:run ? 'Started' : pass ? 'Checks passed' : ''};
+    case STEP.fly: return {done:!!flown, lock:(S.runs||[]).length?'':'Finish step 5 first',
+      note:active.length ? plural(active.length,'formation')+' running' : flown ? 'Formation '+run.state : ''};
     default: { const n=toLand().length;
       const down=!!flown && landing().every(id=>S.byId[id]?.flight_state==='Grounded');
-      return {done:down, lock:(S.runs||[]).length||n?'':'After flying',
-        note:down ? 'All on the ground' : run&&n ? plural(n,'drone')+' in the air' : 'Bring everyone down'}; }
+      return {done:down, lock:(S.runs||[]).length||n?'':'Finish step 6 first',
+        note:down ? 'All on the ground' : run&&n ? plural(n,'drone')+' in the air' : ''}; }
   }
 }
 function showSteps() {
@@ -455,7 +454,9 @@ function showSteps() {
     const n=+li.dataset.step, open=n===step, {done,lock,note}=stepState(n), head=li.querySelector('.swhead');
     li.classList.toggle('open',open); li.classList.toggle('done',!!done);
     setHtml(head.querySelector('.n'),done?'✓':String(n));
-    setHtml(head.querySelector('small'),esc(lock && !open ? lock : note));
+    // Closed steps show their result. What a locked step waits for is in its tip, to keep the list quiet.
+    setHtml(head.querySelector('small'),esc(open || lock ? '' : note));
+    if(lock && !open) li.dataset.tip=lock; else delete li.dataset.tip;
     head.setAttribute('aria-expanded',String(open));
     head.setAttribute('aria-label',`Step ${n}: ${head.querySelector('b').textContent}. ${done?'Done. ':''}${lock && !open?lock:note}`);
     if(open) head.setAttribute('aria-current','step'); else head.removeAttribute('aria-current');
@@ -595,7 +596,7 @@ function showRuns() {
   const last=stopped[0];
   if(!active.length && last && (!waiting || last.id===selectedRun) && !$('runStatus').textContent.startsWith('Could not')) {
     const count=participants(last).filter(i=>S.byId[i]?.connected && flying(S.byId[i])).length;
-    $('runStatus').textContent='Formation '+last.id+' '+last.state+'. '+count+' known airborne. Stopping a formation does not land drones.';
+    $('runStatus').textContent='Formation '+last.id+' '+last.state+'. '+count+' known airborne. They hover until you land them.';
   }
   $('swHistory').hidden=!last;
   setHtml($('swPast'),stopped.slice(0,8).map(r=>`<p>${title(r)} · ${esc(r.state)}<br>${esc(r.reason)} · ${fmtT(r.running_s)}</p>`).join(''));

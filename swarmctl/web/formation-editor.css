@@ -101,3 +101,9 @@ body.hide-log { grid-template-rows:auto auto minmax(0,1fr) auto }
 #swMore .sec { border:0; padding:0; margin:0 0 6px }
 #swControls { padding:8px 10px; margin-top:6px; background:var(--panel2); border-radius:6px }
 #swReviewList { max-height:270px }
+.swhead small:empty { display:none }
+.viewName { display:flex; align-items:center; gap:4px; font-weight:600; font-size:13px; margin-top:12px }
+.viewName .muted { font-weight:400; font-size:12px }
+.viewName button { margin-left:auto }
+#swHeights { margin-top:8px; padding-top:4px; border-top:1px solid var(--line) }
+#swStation { align-self:start }
