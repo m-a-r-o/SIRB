@@ -18,34 +18,12 @@ body.hide-log { grid-template-rows:auto auto minmax(0,1fr) auto }
   #log { max-height:160px }
   #eventBar { position:sticky; bottom:0; z-index:1001 }
 }
-#tab-swarm { font-size:13px; padding-bottom:0; display:flex; flex-direction:column; min-height:calc(100% - 43px); --practice-height:44px }
+#tab-swarm { font-size:13px; padding-bottom:0; display:flex; flex-direction:column; min-height:calc(100% - 43px) }
 #tab-swarm > * { flex-shrink:0 }
-#swPracticeBar { position:sticky; bottom:0; background:var(--panel); height:var(--practice-height); display:flex; align-items:center; z-index:1; margin-top:auto }
-#swPracticeBar button { width:100% }
-#swEmpty:not([hidden]) ~ #swPracticeBar button { color:var(--on-accent); background:var(--accent) }
-#swPrepare { margin-bottom:6px; width:100% }
-#tab-swarm .sw-intro>div { gap:2px }
-#tab-swarm .sw-intro button { padding-inline:4px }
-#tab-swarm .planfoot { bottom:var(--practice-height) }
-#swEmpty ol { padding-left:18px; line-height:1.5 }
-#swEmpty li { margin:9px 0 }
 .drone-label[data-role="leader"], .drone-label[data-role="follower"] { background:#10334b; color:#fff; border-radius:4px; outline:1px solid #fff }
 .drone-label[data-role="leader"] { background:#006ba7; outline-width:2px }
 #tab-swarm button { font-size:13px }
-#tab-swarm .sw-intro { padding-bottom:9px; margin-bottom:10px }
-#tab-swarm .sw-intro p { margin:3px 0 7px }
-#tab-swarm .sw-intro:has(~ #swEmpty[hidden]) p { display:none }
-#tab-swarm .sw-intro:has(~ #swEmpty[hidden]) { padding-bottom:5px; margin-bottom:6px }
 #swTargetWarning { border-left:3px solid var(--accent); padding:6px 10px; background:var(--panel2) }
-#swNav { margin-bottom:10px }
-#swNav button { padding:7px 4px; flex:auto; font-size:12.5px }
-#swSteps { display:flex; margin:0 0 12px; border-bottom:1px solid var(--line) }
-#swSteps button { flex:1; padding:8px 0; font-weight:600; background:none; border:0; border-radius:0 }
-#swSteps [aria-current=step] { color:var(--accent); box-shadow:inset 0 -2px var(--accent) }
-#swFoot { padding:9px 0 6px }
-#swFoot .row { justify-content:space-between; flex-wrap:nowrap; margin:7px 0 2px }
-#swFoot .primary { flex:1 }
-#swSummary { font-weight:600; overflow-wrap:anywhere }
 #behMsg,#runStatus { font-size:13px; margin-top:5px; overflow-wrap:anywhere }
 #swRoles,#swReviewList,#swIssues,#manualNames,.sw-stats,#behFollowers,#swConfirmInfo { overflow:auto; max-height:180px; scrollbar-gutter:stable; overflow-wrap:anywhere }
 #swConfirmInfo { max-height:43vh }
@@ -71,10 +49,6 @@ body.hide-log { grid-template-rows:auto auto minmax(0,1fr) auto }
 #swMonitor .run .row { margin-top:10px }
 #swMonitor .run { background:var(--panel); position:relative }
 #swMonitor .sw-stats { max-height:115px }
-#swEmpty { padding:12px 0 20px }
-#swEmpty button { margin:4px 0 }
-#swEmpty h3 { margin-top:0 }
-#swNav:has(#swLive.on) + #swEmpty { display:none }
 #swConfirm { max-height:90vh; overflow:auto }
 #tab-swarm button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 #swLayout .fmtable td:first-child { white-space:normal; overflow-wrap:anywhere }
@@ -82,18 +56,12 @@ body.hide-log { grid-template-rows:auto auto minmax(0,1fr) auto }
 #swLayout .fmtable input { min-width:0 }
 #swLayout .pgrid label { min-width:0 }
 #swLayout .pgrid :is(select,input) { max-width:100% }
-#swEditor section { scroll-margin-top:45px }
 #swIssues { scroll-margin:70px 0 190px }
-#swMonitor .planfoot { display:flex; justify-content:space-between; gap:8px; padding:10px 0 }
-#swMonitor .planfoot button { padding:7px }
-#swNav button { white-space:normal }
 #swReviewList .hint { margin-bottom:6px }
 #swPositions summary, #swAdvanced summary { color:var(--accent) }
 #swPeople .hint { margin:6px 0 }
 #swPeople .f { margin:8px 0 }
 #swReview h3 { margin-top:8px }
-#swFoot #swBack { padding-inline:8px }
-#tab-swarm #swStartTry { margin-right:5px }
 #routeTools { margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid var(--line) }
 #routeTools .row { margin:4px 0 }
 #routeInfo { margin:4px 0 0 }
@@ -102,3 +70,34 @@ body.hide-log { grid-template-rows:auto auto minmax(0,1fr) auto }
 .routeState { color:var(--accent) }
 #swLayout.hasRoute #fmSvg { width:min(100%,145px) }
 #routeTools .hint { font-size:12px }
+
+/* Swarm steps: one list in flying order, one step open at a time. */
+#tab-swarm .sw-intro { padding:0; border:0; margin:0 0 8px }
+#tab-swarm .sw-intro p { margin:3px 0 0; color:var(--muted) }
+#swSteps { list-style:none; margin:0; padding:0; border-bottom:1px solid var(--line) }
+.swstep { border-top:1px solid var(--line) }
+#tab-swarm .swhead { display:flex; align-items:center; gap:10px; width:100%; padding:8px 2px; background:none; border:0; border-radius:0; text-align:left }
+.swhead:hover:not(:disabled) b { color:var(--accent) }
+.swhead:disabled { opacity:.6 }
+.swhead .n { flex:none; display:grid; place-items:center; width:24px; height:24px; border-radius:50%; border:1px solid var(--muted); font-size:12px; font-weight:700 }
+.swstep.done .n { border-color:var(--accent); color:var(--accent) }
+.swstep.open .n { background:var(--accent); border-color:var(--accent); color:var(--on-accent) }
+.swhead .t { flex:1 }
+.swhead b, .swhead small { display:block; line-height:1.35 }
+.swhead b { font-size:13.5px }
+.swhead small { font-size:12px; color:var(--muted); overflow-wrap:anywhere }
+.swstep.open .swhead b { font-size:15px }
+.swbody { padding:2px 0 10px }
+.swbody > p:first-child { margin-top:0 }
+.swbody h4 { margin:14px 0 4px; font-size:13px }
+#swReadyList, #swAir, #swDown { max-height:180px; overflow:auto; margin-bottom:8px }
+#swTakeoff, #swHome { flex:1 }
+#tab-swarm .messageLink { font-size:inherit }
+#swFoot { padding:8px 0; margin-top:0 }
+#swFoot .row { justify-content:space-between; flex-wrap:nowrap; margin:4px 0 0 }
+#swFoot #swNextStep, #swFoot .primary { flex:1 }
+#swFoot #swBack { padding-inline:8px }
+#swMore { margin-top:14px }
+#swMore .sec { border:0; padding:0; margin:0 0 6px }
+#swControls { padding:8px 10px; margin-top:6px; background:var(--panel2); border-radius:6px }
+#swReviewList { max-height:270px }

@@ -158,7 +158,9 @@ On connect, swarmctl asks each drone for exactly the telemetry it needs (positio
 
 ## Flying a swarm by hand (Swarm tab)
 
-Open **Swarm** and press **Esc** or **Continue to Swarm** to reveal the menu. **Getting started** reopens the introduction. **Try 3 simulated drones** at the bottom opens a separate, fixed square exercise with no flight links. The exercise supports a V and a line. The **Simulate** tab creates an editable simulated fleet in the main workspace.
+The **Swarm** tab is a list of seven steps in the order you fly them: get drones ready, choose who flies, choose the shape, take off, check and start, fly together, land. One step is open at a time. A tick marks a finished step, and each closed step shows what was chosen. A step that can't be opened yet says which step comes first.
+
+The first visit shows a short introduction. **Getting started**, under **More for swarms**, reopens it. **Try 3 simulated drones** opens a separate, fixed square exercise with no flight links. The exercise supports a V and a line. The **Simulate** tab creates an editable simulated fleet in the main workspace.
 
 **Fleet > Command station** shares its recipient list with **Command target** in the top bar. Click a row or marker to control one drone. Tick boxes to target checked drones or choose a saved group or the whole fleet. Check the names before confirming. Swarm keeps its own member list. [See the operator guide and simulation checks](docs/COMMAND-STATION.md).
 
@@ -168,15 +170,17 @@ Open **Swarm** and press **Esc** or **Continue to Swarm** to reveal the menu. **
 
 ### Formations (leader-follower)
 
-**Fast simulator waypoint routes** — Start three Fast drones in Simulate. In Swarm → Formation → Shape, choose **Add square** for a 30 m square or **Draw route** to click points in order. Drag markers to adjust, undo the last point or clear the route. **Close loop** adds one return leg to point 1. Finish with **Done drawing** or Esc. Choose a formation and review the route. The distance counts the drawn path, excluding travel to point 1.
+**Fast simulator waypoint routes** — Start three Fast drones in Simulate. In step 3 of Swarm, under **Leader's route**, choose **Add square** for a 30 m square or **Draw route** to click points in order. Drag markers to adjust, undo the last point or clear the route. **Close loop** adds one return leg to point 1. Finish with **Done drawing** or Esc. Choose a formation and review the route. The distance counts the drawn path, excluding travel to point 1.
 
-For this simulator exercise, use Fleet > Command station to take off the selected virtual group. Return to Formation, check and confirm. The Fast leader starts when the followers have formed up. Runs highlights the current point. After the last leg the group holds formation until you stop it. Routes use the ground-driven behavior with north-fixed offsets and the leader's current altitude. Use 2–100 points within 2 km of the simulated leader, at least 3 for a loop. Drafts last until reload or simulator shutdown. There is no SITL or hardware upload for this feature.
+Take off, check and start in steps 4 and 5. The Fast leader starts when the followers have formed up. Step 6 highlights the current point. After the last leg the group holds formation until you stop it. Routes use the ground-driven behavior with north-fixed offsets and the leader's current altitude. Use 2–100 points within 2 km of the simulated leader, at least 3 for a loop. Drafts last until reload or simulator shutdown. There is no SITL or hardware upload for this feature.
 
-1. **Drones** picks up the current command target. Choose participants and a leader. Changing leaders keeps the same members.
-2. **Shape** previews a preset or a custom layout. Drag the followers or expand **Edit positions**. Behavior settings are under **Advanced settings**.
-3. **Review** lists the exact roles. **Check formation** checks links, position, availability and planned spacing. Followers must already be airborne. Check sends no movement commands and does not verify routes.
-4. With a Fast simulation, use **Fleet > Command station** to confirm the recipients for simulated takeoff. Return to Formation, check again and use **Review and start**.
-5. **Runs** shows follower status and distance from the planned position. **Fly leader here…** targets just the current leader. **Stop formation** ends coordination without landing the drones. **End simulation** removes the simulated fleet.
+1. **Get drones ready** lists the connected drones and links to Connections and the simulator. A formation needs two or more.
+2. **Choose who flies** picks up the current command target. Choose participants and a leader. Changing leaders keeps the same members.
+3. **Choose the shape** previews a preset or a custom layout. Drag the followers to adjust it. Behavior settings are under **Advanced settings**.
+4. **Take off** shows which members are airborne and takes off those still on the ground, after you confirm their names. It uses the formation's members, not the command target. **Open Fleet commands** is there for taking off only some of them.
+5. **Check and start** lists the exact roles. **Check formation** checks links, position, availability and planned spacing. Followers must already be airborne. Check sends no movement commands and does not verify routes. **Review and start** asks once more before anything moves.
+6. **Fly together** shows follower status and distance from the planned position. **Fly leader here…** targets just the current leader. **Stop formation** ends coordination without landing the drones.
+7. **Land** returns the formation's airborne members to launch or lands them where they are, after you confirm. Stop the formation first. The top bar's Pause, RTL and Land work at any time. **End simulation** removes the simulated fleet.
 
 | | Formation (ground-driven) | Follow (onboard FOLLOW mode) |
 |---|---|---|

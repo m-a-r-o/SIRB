@@ -225,7 +225,7 @@ function createAltitude({S,$,esc,color,map,target,call,confirmBox,simulated}) {
       const members=[run.leader,...run.followers.map(f=>f.sysid)];
       if(ids.some(id=>!members.includes(id))) { $('commandResult').textContent='Select one formation at a time.';return; }
       const followers=run.followers.filter(f=>ids.includes(f.sysid)).map(f=>f.sysid);
-      if(!followers.length) { $('commandResult').textContent='Select a follower or open Swarm / Runs to adjust offsets.';return; }
+      if(!followers.length) { $('commandResult').textContent='Select a follower or open step 6 in Swarm to adjust offsets.';return; }
       open(followers,run);
     } else open(ids);
   };

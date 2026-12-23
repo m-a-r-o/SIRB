@@ -18,6 +18,8 @@ function createSwarmGuide(load = async shape => {
     <div id="swWelcome">
       <p>Use Swarm to coordinate how a group of drones moves together. The behavior you choose determines how they work together.</p>
       <section class="sw-note">
+        <b>Work down the steps</b>
+        <p>The Swarm tab lists the tasks in order, from connecting drones to landing. A tick means a step is done.</p>
         <b>Plan on the ground</b>
         <p>Choose drones and preview a formation before takeoff. Editing the setup won’t move them.</p>
         <b>Start in the air</b>
@@ -27,12 +29,13 @@ function createSwarmGuide(load = async shape => {
         <summary>Show steps and one-minute video</summary>
         <ol>
           <li>Choose <b>Try 3 simulated drones</b> for a separate exercise. Pick V or Line, then follow the prompts to run the square.</li>
-          <li>For an editable fleet, use <b>Simulate</b>. Set the command target, open Swarm and verify the members and leader.</li>
-          <li>Choose a shape. In Fast, use <b>Add square</b> or <b>Draw route</b>. Click points in order, drag to adjust and choose <b>Close loop</b> to return to point 1. Select <b>Done drawing</b>.</li>
-          <li>In Review, check readiness. If the simulated drones are grounded, verify the recipients under <b>Fleet / Command station</b> before simulated takeoff.</li>
-          <li>Return to Formation. Check again, review and start. Follow progress in Runs. A planned route starts after the formation settles. For manual movement use <b>Fly leader here…</b> instead.</li>
-          <li>Stop formation ends coordination. End simulation removes the virtual fleet.</li>
+          <li>For an editable fleet, use <b>Simulate</b>, then return to Swarm. <b>Step 2</b> sets the members and the leader.</li>
+          <li><b>Step 3</b> sets the shape. In Fast, use <b>Add square</b> or <b>Draw route</b>. Click points in order, drag to adjust and choose <b>Close loop</b> to return to point 1. Select <b>Done drawing</b>.</li>
+          <li><b>Step 4</b> takes off the members that are still on the ground, after you confirm them.</li>
+          <li><b>Step 5</b> checks the formation and starts it. <b>Step 6</b> follows it. A planned route starts after the formation settles. For manual movement use <b>Fly leader here…</b> instead.</li>
+          <li>Stop formation ends coordination. <b>Step 7</b> brings the drones down. End simulation removes the virtual fleet.</li>
         </ol>
+        <p>The video was recorded with the earlier layout, so its tabs and button names differ. Follow the steps above.</p>
         <video id="swVideo" controls preload="none" aria-label="One-minute Swarm tutorial with captions"></video>
         <p id="swNoVideo" hidden>Video unavailable. You can still follow the steps above.</p>
       </details>
