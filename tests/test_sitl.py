@@ -182,9 +182,13 @@ async def test_sitl_leader_follower(kind):
         ids = list(range(1, N + 1))
         assert await wait_for(lambda: len(core.vehicles) == N, 30), "SITL drones did not appear"
         assert await wait_for(lambda: all(v.home and v.gps_fix >= 3 and v.prearm_ok for v in core.vehicles.values()), 120)
-        r = await flight.takeoff({"type": "fleet"}, 15)
-        assert all(x == "ok" for x in r["result"].values()), r
-        assert await wait_for(lambda: all(core.vehicles[s].alt > 13 for s in ids), 40)
+        for _ in range(6):                  # the position estimate can take a moment longer than the pre-arm flag
+            r = await flight.takeoff({"type": "drones", "ids": [s for s in ids if not core.vehicles[s].airborne]}, 15)
+            if all(core.vehicles[s].airborne for s in ids):
+                break
+            await asyncio.sleep(5)
+        assert await wait_for(lambda: all(core.vehicles[s].alt > 13 and core.vehicles[s].flight_state == "Flying"
+                                          for s in ids), 40)
 
         slots = {2: (-10.0, -8.0, 0.0), 3: (10.0, -8.0, 0.0)}
         r = await beh.start(kind, {}, 1, [2, 3], slots)
