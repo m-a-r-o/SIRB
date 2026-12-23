@@ -309,7 +309,7 @@ class Routes:
         for k, r in self.runs.items():
             out[k] = st = {**r.status(), "can_continue": False}
             if why := self._frozen(r):
-                st.update(note=f"followers are holding: {why}", can_continue=True)
+                st.update(note=f"followers are holding their places around the leader: {why}", can_continue=True)
         return out
 
     def _frozen(self, R) -> str:
