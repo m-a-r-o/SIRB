@@ -62,6 +62,9 @@ class Param:
 class MissionType:
     name = "Unnamed mission"
     description = ""
+    hidden = False              # True: not offered under More (it has its own button, or only old plans use it)
+    needs_area = True           # False: it has points of its own instead of a drawn area
+    plan_layer = None           # a type that plans all its drones together defines this instead of plan()
 
     def __init__(self, **values):
         self._values = {}
@@ -83,7 +86,8 @@ class MissionType:
 
     @classmethod
     def describe(cls) -> dict:
-        return {"name": cls.name, "description": cls.description, "params": [p.describe() for p in cls.params()]}
+        return {"name": cls.name, "description": cls.description, "hidden": cls.hidden,
+                "params": [p.describe() for p in cls.params()]}
 
     def plan(self, cell, drone, ctx):  # pragma: no cover - plugins implement
         raise NotImplementedError
@@ -105,7 +109,7 @@ def _register_module(mod) -> None:
 
 def load_plugins(extra_dirs: list[str] | None = None) -> dict[str, type[MissionType]]:
     pkg_dir = Path(__file__).parent
-    names = {"grid_survey"} | {info.name for info in pkgutil.iter_modules([str(pkg_dir)])}   # explicit list for frozen builds
+    names = {"grid_survey", "photo_grid", "waypoints"} | {info.name for info in pkgutil.iter_modules([str(pkg_dir)])}   # explicit list for frozen builds
     for name in sorted(names):
         _register_module(importlib.import_module(f"{__name__}.{name}"))
     for d in extra_dirs or []:

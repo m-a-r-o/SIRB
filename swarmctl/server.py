@@ -15,7 +15,7 @@ from aiohttp import WSMsgType, web
 
 import math
 
-from . import __version__
+from . import __version__, camera, commands
 from .behaviors import BEHAVIORS
 from .behaviors.formation import Formation
 from .geo import LocalFrame
@@ -39,9 +39,10 @@ async def practice(request):
 
 class Server:
     def __init__(self, core, safety, tasks, host="127.0.0.1", port=8080, sim=None, on_quit=None,
-                 conns=None, behaviors=None, flight=None):
+                 conns=None, behaviors=None, flight=None, routes=None):
         self.core, self.safety, self.tasks = core, safety, tasks
         self.conns, self.behaviors, self.flight = conns, behaviors, flight
+        self.routes = routes
         self.sim = sim
         self.on_quit = on_quit
         self.host, self.port = host, port
@@ -74,6 +75,7 @@ class Server:
             "uploads": {L.id: self.tasks.upload_status(L.id) for L in self.tasks.layers.values() if L.id in self.tasks.uploads},
             "sim": self.sim.status() if self.sim else None,
             "behaviors": self.behaviors.status() if self.behaviors else [],
+            "routes": self.routes.status() if self.routes else {},
             "moves": self.flight.moves_status() if self.flight else {},
         }
 
@@ -89,7 +91,9 @@ class Server:
             snap = self.snapshot()
             trails = None
             if tick % 5 == 0:
-                trails = {"type": "trails", "trails": {str(v.sysid): v.trail[-200:] for v in self.core.vehicles.values()}}
+                trails = {"type": "trails", "trails": {str(v.sysid): v.trail[-200:] for v in self.core.vehicles.values()},
+                          "photos": {str(v.sysid): [[round(p[1], 6), round(p[2], 6)] for p in v.photos[-600:]]
+                                     for v in self.core.vehicles.values() if v.photos}}
             for ws in list(self.clients):
                 try:
                     le = last_event.get(ws, 0)
@@ -112,7 +116,8 @@ class Server:
         self.clients.add(ws)
         await ws.send_str(json.dumps({"type": "hello", "version": __version__, "missions": [m.describe() for m in REGISTRY.values()],
                                       "behaviors": [b.describe() for b in BEHAVIORS.values()],
-                                      "modes": sorted(MODE_IDS), "launch_defaults": LAUNCH_DEFAULTS}))
+                                      "modes": sorted(MODE_IDS), "launch_defaults": LAUNCH_DEFAULTS,
+                                      "cameras": camera.describe(), "commands": commands.describe()}))
         try:
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
@@ -211,7 +216,24 @@ class Server:
         if op == "drop_failed":
             return t.drop_failed(r["layer_id"])
         if op == "launch":
-            return await t.launch(r["layer_id"], float(r["stagger"]) if r.get("stagger") is not None else None)
+            return await t.launch(r["layer_id"], float(r["stagger"]) if r.get("stagger") is not None else None,
+                                  skip_camera=bool(r.get("skip_camera")))
+        if op == "camera_check":                # reads settings only
+            return {str(s): why for s, why in (await t.camera_check(r["layer_id"])).items()}
+        if op == "camera_math":                 # height <-> ground detail and the live numbers
+            cam = camera.Camera.from_dict(r.get("camera"))
+            height = float(r["height"]) if r.get("height") else cam.height_for(float(r["detail"]))
+            return dict(camera.numbers(cam, height, float(r.get("front", 80)), float(r.get("side", 70)),
+                                       float(r.get("speed", 5)), r.get("line_spacing") or None), height=height)
+        if op == "grid_preview":                # read-only lines before any drone is assigned
+            from .survey import grid_preview
+            m = REGISTRY["Photo grid"](**r.get("params", {}))
+            return dict(grid_preview([tuple(p) for p in r["area"]], [[tuple(p) for p in nf] for nf in r.get("nofly", [])],
+                                     m.values()), rev=r.get("rev"))
+        if op == "route_land":
+            return self.routes.land(r["layer_id"])
+        if op == "route_continue":
+            return self.routes.carry_on(r["layer_id"])
         if op == "abort":
             return await t.abort(r["layer_id"])
         # ---- connections
@@ -297,9 +319,12 @@ class Server:
                 issue = validate_route(self.sim, ids, leader, r["kind"], route)
                 if issue:
                     problems.append(issue)
-            if problems or op == "beh_check":
-                return {"started": False, "problems": problems}
             params = r.get("params", {})
+            join = None if problems else b.preview(r["kind"], params, leader, followers, offsets)
+            if join:
+                problems = join["problems"]
+            if problems or op == "beh_check":
+                return {"started": False, "problems": problems, "join": join}
 
             def remember(result):
                 if result["started"] and (run := b.runs.get(result["id"])):
@@ -318,6 +343,11 @@ class Server:
                     return {"started": False, "problems": ["Simulation changed. Check again."]}
                 ctrl["routes"][run.id] = FastRoute(run, ctrl["copters"][leader], route)
             return result
+        if op == "beh_continue":
+            run = b.runs.get(r["run"])
+            if run is None or run.state != "running" or not isinstance(run.behavior, Formation):
+                raise ValueError("This formation is not running")
+            return run.behavior.form_up(run)
         if op == "beh_shape":
             run = b.runs.get(r["run"])          # "id" is the message's own id, echoed in the reply
             if run is None or run.state != "running" or not isinstance(run.behavior, Formation):

@@ -61,6 +61,9 @@ class FastRoute:
             return
         if self.target and math.hypot(c.x-self.target[0], c.y-self.target[1]) > .1:
             return
+        if getattr(run.behavior, "forming", False):
+            self.status["state"] = "Forming up" if self.index < 0 else "Waiting for followers"
+            return
         errors = [f["error_m"] for f in run.status()["followers"]]
         if any(e is None or e > 1.5 for e in errors):
             self.status["state"] = "Forming up" if self.index < 0 else "Waiting for followers"

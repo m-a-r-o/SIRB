@@ -16,14 +16,17 @@ class _Lesson:
     distance = staticmethod(distance_m)
     bearing = staticmethod(bearing_deg)
     slot = BehaviorRun.slot
+    member_ids = (2, 3)
 
     def __init__(self, shape):
         self.copters = [FakeCopter(i, (0., 0.), []) for i in (1, 2, 3)]
         self.offsets = dict(zip((2, 3), SHAPES[shape]))
         self.behavior = Formation(turn_with="north (fixed)", feed_forward=False)
         self.behavior.setup(self)
+        self.behavior.change = None     # the fixed starting places never cross, so there is nothing to plan
         for c, x in zip(self.copters, (0, 14, -14)):
             c.x, c.armed, c.speed = x, True, 4
+            c.params["WPNAV_SPEED"] = 400.0       # AUTO starts at this speed
             c.set_mode(GUIDED)
             c.target = (x, 0, 10)
 

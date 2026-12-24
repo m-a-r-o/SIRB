@@ -18,6 +18,9 @@ async def test_live_altitudes():
         assert await wait_for(lambda: abs(core.vehicles[2].alt-13) < .2, 8)
         result = await engine.start(FORMATION, {}, 1, [2, 3], {2: (8, -8, 3), 3: (-8, -8, 0)})
         run = engine.runs[result["id"]]
+        with pytest.raises(ValueError):     # not while they are flying to their places
+            flight.set_altitudes({2: 4, 3: 7}, run.id, 0)
+        assert await wait_for(lambda: not run.behavior.forming, 40)
         assert await wait_for(lambda: all(f["error_m"] is not None and f["error_m"] < 1 for f in run.status()["followers"]), 12)
         with pytest.raises(ValueError):
             flight.set_altitudes({2: 5})

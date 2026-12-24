@@ -30,7 +30,7 @@ Open the **Simulate** tab. Nothing needs to be started by hand.
 | Two links | Puts each drone on two links, like SiK + Wi-Fi. |
 | Launch spots | **Row** or **Grid** with a spacing and direction, or **Click each spot** to put every drone where it will stand in the field. **Place on map** sets them by clicking; numbered markers show where each drone will appear before you start, and can be dragged. The simulated drones start exactly there. |
 
-**Mission flying speed** is not a simulator setting. It belongs to each plan (**New plan → Speed**, m/s) and is sent to the drones as part of their mission, both in simulation and for real.
+**Mission flying speed** is not a simulator setting. It belongs to each plan (**New plan → Flight → Speed**, m/s) and is sent to the drones as part of their mission, both in simulation and for real.
 
 **Where SITL comes from:** swarmctl looks for an ArduCopter SITL binary in the path you give in the Simulate tab, in `~/swarmctl/sitl_bin`, in `~/ardupilot/build/sitl/bin/arducopter`, and in the SITL folder that Mission Planner downloads on Windows (`Documents/Mission Planner/sitl`). On Linux the tab also offers a one-click download from firmware.ardupilot.org. To build it yourself on Linux, macOS or WSL2:
 ```bash
@@ -43,23 +43,54 @@ Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim
 
 ## Planning and flying
 
-**New plan** is four numbered steps, with **Save plan** always at the bottom. Choose *Split survey* (one area divided between drones) or *Single drone* (one drone, its own area and settings, kept as its own layer).
+**New plan** opens on four buttons. Pick one and only its own steps appear. **Back** returns to the buttons and keeps your work.
 
-1. **Area.** Click **Draw area**, then click the corners on the map. Close the shape by clicking the first corner, pressing **Finish** or pressing Enter. **Add no-fly zone** works the same way.
-   * Nothing is lost when you switch tools or tabs. A half-drawn shape is kept and offered back with *Continue drawing*. The whole draft (name, type, settings, drones, shapes) is saved in the browser, so it survives a restart too.
-   * Every finished shape can be edited. Drag a corner to move it, drag the small round handle in the middle of an edge to add a corner, and double-click a corner to delete it.
-   * The survey lanes appear as soon as the area is closed, before you choose any drones.
-2. **Drones.** Tick drones in this list, or press **Use checked** to take the drones ticked in the Fleet list, or add a group. Ticking drones in the Fleet list on its own never changes the plan.
-3. **Survey.** Altitude, speed, lane spacing and **Lane heading** (degrees from north; blank = along the longest edge, or set it into or across the wind). *More settings* holds the photo interval.
-4. **Take-off & landing.**
-   * Take-off: **Wait until clear** (default: each drone takes off once the one before is a set distance from its launch spot), **Fixed gap** (one every N seconds) or **Waves** (N together, then a pause).
-   * Landing: **One at a time** (default: drones hold at their transit height and land in arrival order), **Lowest battery first** (same queue, emptiest first) or **As they finish**. A drone held in the queue lands on its own after a timeout if the laptop link is lost.
+| | |
+|---|---|
+| **Divided grid** | One area, split between the drones. |
+| **Cross grid** | The same area flown twice, at right angles. |
+| **Waypoints** | The leader flies a route and the swarm follows in formation. |
+| **Single drone** | One drone photographs its own area. |
+
+Mission types from your own plugins are under **More**.
+
+**Drawing.** Click **Draw area**, then click the corners. Close the shape by clicking the first corner, pressing **Finish** or pressing Enter. Drag a corner to move it, drag the small round handle on an edge to add one, and double-click a corner to delete it. **Add no-fly zone** works the same way. A half-drawn shape is kept, and the whole draft survives a restart.
+
+**Drones.** Tick drones in the list, or press **Use checked** to take the ones ticked in the Fleet list. Ticking drones in the Fleet list on its own never changes the plan.
+
+### Grids
+
+* **Camera.** Choose a preset or **Custom** (sensor size, image size, focal length, fastest photo interval), mounted landscape or portrait. Height and ground detail (cm/px) follow each other. Front overlap starts at 80% and side overlap at 70%.
+* **Flight.** Speed, grid angle, and photos by distance or time. *Advanced* has the margin, gimbal angle, line spacing by hand, and battery flight time.
+* The bar at the bottom shows line spacing, photo spacing, photo count, area, flight time and batteries. If the speed is too high for the camera it says so and offers the highest speed that works. It never lowers the overlap by itself.
+* Photos start at the beginning of each survey line and stop at its end, so there are none on turns or on the way home.
+
+With the camera pointing down, mounted landscape: width covered = height × sensor width ÷ focal length, length covered = height × sensor height ÷ focal length, line spacing = width × (1 − side overlap), photo spacing = length × (1 − front overlap), top speed = photo spacing ÷ fastest photo interval. Portrait swaps width and length.
+
+### Waypoints
+
+Click the map to add points; drag to move, drag a mid-point to insert. Each point has a height, speed, wait time and actions. Then choose the leader, the followers and the shape.
+
+The swarm takes off, forms up, and the leader flies the route in AUTO while the followers hold formation in GUIDED. At the end the leader holds, and everyone lands one at a time at their own launch spot. If the leader is lost or a pilot takes it over, the followers hold where they are and **Land the swarm** brings home the drones still under SIRB's control.
+
+**Photos: Leader only or Whole swarm.** Followers don't run the leader's mission, so SIRB sends them each camera and gimbal command as the leader reaches it. *Look at a point*, servos and relays act on the leader only. If the laptop closes in mid-route, the leader finishes and holds, and the followers hover.
+
+### Commands
+
+Common commands are buttons: photo, photos by distance or time, stop photos, video, gimbal, turn, look at a point, wait, speed, servo and relay. **More…** searches the other mission commands ArduCopter supports, and has a custom command with raw values. Numbers and parameters come from ArduPilot's documentation for Copter 4.6.
+
+After writing, SIRB reads each mission back and compares every value and frame. Before launch it checks that each drone's camera is set up in ArduPilot (`CAM1_TYPE`, a servo or relay output, a mount for gimbal commands) and says what is missing.
+
+### Take-off, landing and launch
+
+* Take-off: **Wait until clear** (default: each drone takes off once the one before is a set distance from its launch spot), **Fixed gap** (one every N seconds) or **Waves** (N together, then a pause).
+* Landing: **One at a time** (default: drones hold at their transit height and land in arrival order), **Lowest battery first** (same queue, emptiest first) or **As they finish**. A drone held in the queue lands on its own after a timeout if the laptop link is lost.
 
 The map preview redraws as you edit: solid lines are survey lanes with arrows, **S** marks where each drone starts surveying, dashed lines are the flights to and from the area. Use **Save draft** for a local copy under **Plans** even without connected drones. After assigning drones with a home or current position, use **Save plan** for server planning and separation checks. Choose **Write mission** and confirm the recipients. Each drone's row on the plan card shows its own step (sending mission 34/80, checking, ✓ verified, or ✗ failed with the reason). A failed drone gets **Retry**, which re-sends only that drone; **Leave out failed** takes failed drones out of the plan so the rest can launch (their cells are not flown). Launch stays disabled until every drone is verified. Plans are grouped as *Running*, *Ready to launch*, *Saved* and *Completed*. On the map, a dotted line from each drone points to the waypoint it is flying to now.
 
 Before saving, the separation check flies every planned path in time, using the take-off and landing order, and flags any two drones that come within 10 m sideways and 4 m vertically. It takes about 2 ms for 5 drones, 13 ms for 24 and 160 ms for 100.
 
-5. **Pause** (or the spacebar) puts every drone in scope into LOITER. **Resume…** shows which drones are ready and returns them to their previous mode.
+**Pause** (or the spacebar) puts every drone in scope into LOITER. **Resume…** shows which drones are ready and returns them to their previous mode.
 
 Survey speed defaults to 5 m/s; 2–5 m/s holds the lanes best. Tested with real ArduCopter 4.6.3 (SITL) at 5 m/s, drones stayed within 0.2 m of the lane and within 1 m of the planned path everywhere, corners included.
 
@@ -189,6 +220,18 @@ Take off, check and start in steps 4 and 5. The Fast leader starts when the foll
 | Needs | the laptop and links up | the laptop relaying the leader's position (with one radio per drone, followers can't hear the leader directly) |
 | Tested in SITL | holds within 2 m at 5 m/s cruise | within 2 m at cruise, settles within 1 m |
 
+#### Flying into position
+
+After **Start formation**, a **Formation (ground-driven)** does not send the followers straight to their places, because they may be lined up in another order than on the screen.
+
+* Everyone holds until steady. Then each path is planned from where the drone really is, and all of them fly slowly and arrive together. Each drone goes to the place you gave it.
+* The plan keeps every pair 2 m or more apart, including the leader and other drones nearby. If paths cross, drones separate by height, cross, then go to their final heights. If there is no safe plan, the formation does not start and the drones in conflict are named.
+* **Check and start** draws the paths on the map and shows the closest pass.
+* A pair heading below 2 m stops everyone, as in a shape change below. So does a stale position, a lost link, Pause or a pilot taking over. **Continue** plans again from where the drones are. A resumed drone rejoins the same way.
+* Take off at least 6 m apart. Closer than about 3 m, GPS error alone can stop the move several times.
+
+**Formation (onboard FOLLOW)** has none of this: ArduPilot flies each drone straight to its place.
+
 #### Changing shape in flight
 
 A running **Formation (ground-driven)** shows a button for each shape: V, line, staggered line, column, echelon right and left, diamond, grid and circle. Hover to see each drone's path on the map. One click starts the change; the leader keeps flying.
@@ -196,6 +239,7 @@ A running **Formation (ground-driven)** shows a button for each shape: V, line, 
 * Followers get the slots with the lowest total squared distance, then move together in straight lines relative to the leader. Each drone keeps its own height offset. Final slots stay at least 3 m apart.
 * Every pair is checked first, from actual positions, including the leader and other drones nearby. The plan keeps 2 m or more. If flat paths can't, drones separate by height, reshape, then return to their heights. If nothing works, the change is refused and the drones in conflict are named.
 * In flight, distances are predicted 2 s ahead on every tick. A pair heading below 2 m freezes the change: followers keep their places around the leader and back away from anything too close. So does a stale position, a lost link, Pause or a pilot taking over. Pick a shape again to continue. No setting goes below 1 m.
+* **Don't change shape near a sharp leader turn.** The freeze can come too late: see [Not done yet](#not-done-yet).
 * Right after a sharp turn the followers settle first. While changing, the group turns no faster than its outermost drone can follow.
 
 What swarmctl adds over Mission Planner's formation:
@@ -234,11 +278,16 @@ swarmctl/
   safety.py      Pause/Resume, RTL, Land, Kill, pilot-override detection
   flight.py      take off, set mode, disarm, fly here for any group
   behaviors/     live swarm control: formation.py (ground-driven), follow.py (onboard FOLLOW), shapes.py (slots)
-  separation.py  collision checks for a formation changing shape: plain geometry, no MAVLink or UI
+  separation.py  collision checks for forming up and changing shape: plain geometry, no MAVLink or UI
   connections.py saved SiK / UDP / TCP connections, serial port listing
   planner.py     area splitting, lawnmower lanes, no-fly routing, fences, separation check
+  camera.py      camera presets and overlap maths
+  commands.py    every ArduCopter mission command: fields, limits, how it is stored
+  survey.py      photo survey lines, extra commands, photo counts
+  photos.py      records photos, stops and restarts them on Pause/Resume, camera set-up check
+  route.py       waypoint flights: form up, lead, follow, land
   tasks.py       plan layers, upload + read-back, staggered launch, progress tracking
-  missions/      mission-type plugins (grid_survey.py is the first)
+  missions/      mission-type plugins (photo_grid.py, waypoints.py, grid_survey.py)
   server.py      web server + WebSocket API (the UI uses only this API)
   simulator.py   lightweight fake ArduCopter fleet (runs 100+ drones)
   sim_manager.py starts/stops the fast sim or ArduPilot SITL from the UI
@@ -272,7 +321,7 @@ class Perimeter(MissionType):
         yield mi.land(drone.home)
 ```
 
-The UI builds the settings form from the `Param`s. The framework handles splitting, routing, fences, upload, verification, progress and Pause/Resume.
+The UI builds the settings form from the `Param`s. The framework handles splitting, routing, fences, upload, verification, progress and Pause/Resume. Your mission type appears in **New plan** under **More**. Set `hidden = True` to keep it out of that list, or write `plan_layer()` instead of `plan()` to lay out the whole swarm yourself.
 
 ## Writing a behavior
 
@@ -302,7 +351,7 @@ The engine handles readiness checks, switching followers to GUIDED, Pause/Resume
 ```bash
 pip install -e ".[dev]"
 pytest                                       # planner + end-to-end with the fake fleet
-ARDUPILOT_DIR=~/ardupilot pytest tests/test_sitl.py -s     # against real ArduCopter SITL
+ARDUPILOT_DIR=~/ardupilot pytest tests/test_sitl.py tests/test_sitl_photos.py -s     # against real ArduCopter SITL
 python tools/scale_test.py --count 100       # load test
 ```
 
@@ -312,10 +361,11 @@ SITL drones can also be started outside the program: `python tools/sitl_fleet.py
 
 ## Not done yet
 
-* Formations haven't flown on real hardware yet (SITL and the fake fleet only). The shape change checks distances; joining when followers start far from their slots, and swinging round when the leader turns sharply between changes, do not yet.
+* Formations haven't flown on real hardware yet (SITL and the fake fleet only). **Sharp leader turns are not safe yet.** In SITL, with the leader at 5 m/s, 8 m spacing and everyone level, followers passed as close as 0.4 m to the leader just after 90° corners. It happened during shape changes, where the freeze came too late to prevent it, and drones also came within 1.3 m in normal flight, where distances aren't checked. Until this is fixed, use vertical separation of at least 2 m, turn gently and slowly, and change shape only while the leader flies straight or hovers.
 * The Windows exe is built and smoke-tested by CI (it starts and finds simulated drones), but nobody has clicked through it on a Windows PC yet. The SITL download link is unverified.
 * Offline map tile cache. The map needs internet; drones and plans still show without it.
 * At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.
-* Battery sorties, handing a dropped drone's lanes to another drone, a gradual speed ramp on Resume, and camera presets (lane spacing is set by hand for now).
+* Battery sorties, handing a dropped drone's lanes to another drone, and a gradual speed ramp on Resume.
+* Camera commands have been flown in SITL with a servo-triggered camera. Video, zoom and lens commands are written and read back, but SITL's servo camera can't run them. Nothing has been checked with a real camera yet.
 * SiK radios and ESP32 bridges haven't been tested on real hardware yet. The dual-link logic has been exercised with the simulator.
 * Nothing in the Connections page has been tried with real SiK radios or DroneBridge bridges yet. Port probing is tested with a pseudo-terminal standing in for a radio, and the Wi-Fi broadcast with a stand-in bridge.

@@ -50,6 +50,15 @@ async def test_route(tmp_path, loop):
         result = await Server.dispatch(s, q)
         assert result["started"], result
         active = engine.runs[result["id"]]
+        # drone 3 crosses past the leader to its place first, slowly and at another height
+        early = []
+
+        def formed():
+            forming = active.behavior.forming
+            early.append(forming and active.route["current"] is not None)
+            return not forming
+        assert await wait_for(formed, 40), active.behavior.live(active)
+        assert not any(early)
         for index in list(range(len(points))) + ([0] if loop else []):
             assert await wait_for(lambda: active.route["current"] == index, 15), active.route
         assert await wait_for(lambda: active.route.get("finished"), 15), active.route

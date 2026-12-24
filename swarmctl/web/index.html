@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="altitude.css">
 <link rel="stylesheet" href="first-formation.css">
 <link rel="stylesheet" href="formation-editor.css">
+<link rel="stylesheet" href="plan.css">
 </head>
 <body>
 <header id="bar">
@@ -103,7 +104,7 @@
         <option value="osm">Street map</option>
         <option value="none">No map (offline)</option>
       </select>
-      <label><input type="checkbox" id="showTrails" checked data-tip="Map symbols|Orange shows heading. Black shows GPS track while moving. Trails show past positions."> Trails</label>
+      <label><input type="checkbox" id="showTrails" checked data-tip="Map symbols|Orange shows heading. Black shows GPS track while moving. Trails show past positions. Small dots are photos the drones reported."> Trails and photos</label>
     </div>
   </section>
 
@@ -120,72 +121,193 @@
     </div>
 
     <div id="tab-new" class="tabbody" hidden>
-      <div class="row draftActions"><button id="saveLocal" class="sm">Save draft</button><span id="draftStatus" class="hint" role="status">On this browser</span></div>
-      <div class="planhead">
-        <input id="planName" placeholder="Plan name, e.g. North field" aria-label="Plan name">
-        <div class="seg" id="kindSeg">
-          <button data-kind="split" class="on" data-tip="Split survey|Draw one area; it is divided into one cell per drone, sized by each drone's flight time.">Split survey</button>
-          <button data-kind="individual" data-tip="Single drone|One drone with its own area and settings. It stays on the map as its own plan, so you can layer several.">Single drone</button>
+      <div id="planPick">
+        <div class="ptgrid">
+          <button class="ptype" data-type="divided" data-tip="Divided grid|One area, shared between the drones. Each flies its own part.">
+            <svg viewBox="0 0 100 74" aria-hidden="true"><path class="ar" d="M8 8H92V66H8Z"/><path class="cut" d="M50 8V66"/>
+              <path class="a" d="M16 60V15H26V60H36V15H44V60"/><path class="b" d="M57 60V15H66V60H76V15H85V60"/>
+              <circle class="a" cx="16" cy="60" r="3.4"/><circle class="b" cx="57" cy="60" r="3.4"/></svg><b>Divided grid</b></button>
+          <button class="ptype" data-type="cross" data-tip="Cross grid|The same area flown twice, the second time at right angles. Better for buildings and 3D models. Takes about twice as long.">
+            <svg viewBox="0 0 100 74" aria-hidden="true"><path class="ar" d="M8 8H92V66H8Z"/>
+              <path class="a" d="M18 62V12H34V62H50V12H66V62H82V12"/><path class="b" d="M88 18H12V32H88V46H12V60H88"/>
+              <circle class="a" cx="18" cy="62" r="3.4"/></svg><b>Cross grid</b></button>
+          <button class="ptype" data-type="waypoints" data-tip="Waypoints|Click a route on the map. The leader flies it and the swarm follows in formation.">
+            <svg viewBox="0 0 100 74" aria-hidden="true"><path class="a" d="M12 60L34 22L62 48L86 16"/>
+              <circle class="pt" cx="12" cy="60" r="4.5"/><circle class="pt" cx="34" cy="22" r="4.5"/><circle class="pt" cx="62" cy="48" r="4.5"/>
+              <path class="dr" d="M86 7L93 21L86 17L79 21Z"/><path class="dr f" d="M72 20l5 10-5-3-5 3zM90 34l5 10-5-3-5 3z"/></svg><b>Waypoints</b></button>
+          <button class="ptype" data-type="single" data-tip="Single drone|One drone surveys its own area. Each plan stays on the map, so you can add several.">
+            <svg viewBox="0 0 100 74" aria-hidden="true"><path class="ar" d="M20 8H80V66H20Z"/><path class="a" d="M29 60V15H41V60H53V15H65V60H72"/>
+              <circle class="a" cx="29" cy="60" r="3.4"/></svg><b>Single drone</b></button>
         </div>
-        <p class="hint" id="kindHint"></p>
+        <details id="ptMore" hidden><summary>More</summary><div id="ptPlugins"></div></details>
       </div>
 
-      <section class="step"><h4><span class="n">1</span> Area</h4>
-        <div class="row">
-          <button id="drawArea" class="sm" data-tip="Draw area|Click the map to add corners. Finish with Enter, a double-click, or by clicking the first corner.">Draw area</button>
-          <button id="drawNofly" class="sm" data-tip="No-fly zone|Planned paths keep out of it, with a safety margin. It is not written to the drones: only their own fence settings apply if the laptop link drops.">Add no-fly zone</button>
-          <button id="clearDraw" class="sm ghost" data-tip="Clear all|Removes every shape in this draft.">Clear all</button>
+      <div id="planEdit" hidden>
+        <div class="planbar">
+          <button id="planBack" class="sm" data-tip="Back|Back to the four plan types. Everything you set stays.">‹ Back</button>
+          <strong id="planType"></strong><span class="spacer"></span>
+          <button id="saveLocal" class="sm" data-tip="Save draft|Keeps a copy in Plans, on this browser. Nothing goes to a drone.">Save draft</button>
+          <button id="discardDraft" class="ghost sm" data-tip="Clear|Empties this plan so you can start again.">Clear</button>
         </div>
-        <div id="shapeList"></div>
-        <p class="hint" id="drawInfo">Nothing drawn.</p>
-      </section>
-
-      <section class="step"><h4><span class="n">2</span> Drones <span class="muted" id="pickCount"></span></h4>
-        <div class="row">
-          <button id="pickSel" class="sm" data-tip="Use checked|Takes the drones ticked in the Fleet list.">Use checked (0)</button>
-          <select id="pickGroup" class="sm" aria-label="Add a group"></select>
-          <button id="pickNone" class="sm ghost">None</button>
+        <span id="draftStatus" class="hint" role="status" hidden></span>
+        <ol id="planSteps" class="steps" aria-label="Plan steps">
+        <li class="swstep pstep" data-pstep="area" data-for="grid plugin">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-area"><span class="n"></span><span class="t"><b>Area</b><small></small></span></button>
+          <div class="swbody" id="ps-area" hidden>
+            <div class="row">
+              <button id="drawArea" class="sm" data-tip="Draw area|Click the map to add corners. Finish with Enter, a double-click, or by clicking the first corner. Afterwards drag a corner to move it, drag a mid-edge handle to add one, or double-click a corner to delete it.">Draw area</button>
+              <button id="drawNofly" class="sm" data-tip="No-fly zone|Planned paths keep out of it, with a safety margin. It is not written to the drones: only their own fence settings apply if the laptop link drops.">Add no-fly zone</button>
+              <button id="clearDraw" class="sm ghost" data-tip="Clear all|Removes every shape in this draft.">Clear all</button>
+            </div>
+            <div id="shapeList"></div>
+            <p class="hint" id="drawInfo"></p>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="route" data-for="waypoints">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-route"><span class="n"></span><span class="t"><b>Route</b><small></small></span></button>
+          <div class="swbody" id="ps-route" hidden>
+            <div class="row">
+              <button id="rtDraw" class="sm" data-tip="Add points|Click the map to add points to the end. Drag a point to move it. Drag the small dot between two points to insert one.">Add points</button>
+              <button id="rtUndo" class="sm" data-tip="Undo|Takes back the last change to the route.">Undo</button>
+              <button id="rtNofly" class="sm" data-tip="No-fly zone|The whole formation keeps out of it. A route that crosses it can't be saved.">Add no-fly zone</button>
+              <button id="rtClear" class="sm ghost">Clear</button>
+            </div>
+            <div class="pgrid">
+              <label data-tip="Height|For every point without its own height. Above the launch spot.">Height (m) <input id="rtAlt" type="number" min="5" max="120" step="any"></label>
+              <label data-tip="Speed|For every point without its own speed. Formations hold best at 2 to 5 m/s.">Speed (m/s) <input id="rtSpeed" type="number" min="0.5" max="15" step="any"></label>
+            </div>
+            <div id="rtNoflyList"></div>
+            <ol id="rtPoints" aria-label="Route points"></ol>
+            <div id="rtPoint" hidden></div>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="drones" data-for="grid plugin waypoints">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-drones"><span class="n"></span><span class="t"><b>Drones</b><small></small></span></button>
+          <div class="swbody" id="ps-drones" hidden>
+            <div class="row">
+              <button id="pickSel" class="sm" data-tip="Use checked|Takes the drones ticked in the Fleet list.">Use checked (0)</button>
+              <select id="pickGroup" class="sm" aria-label="Add a group"></select>
+              <button id="pickNone" class="sm ghost">None</button>
+            </div>
+            <div id="dronePick" class="picks"></div>
+            <p class="hint warn" id="pickMissing"></p>
+            <label class="f" id="rtLeaderW" data-tip="Leader|It flies the route. The others keep their places around it.">Leader <select id="rtLeader"></select></label>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="camera" data-for="grid">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-camera"><span class="n"></span><span class="t"><b>Camera</b><small></small></span></button>
+          <div class="swbody" id="ps-camera" hidden>
+            <div class="pgrid">
+              <label class="wide">Camera <select id="cam"></select></label>
+            </div>
+            <div class="pgrid" id="camCustom" hidden>
+              <label>Sensor width (mm) <input data-cam="sensor_w" type="number" min="0" step="any"></label>
+              <label>Sensor height (mm) <input data-cam="sensor_h" type="number" min="0" step="any"></label>
+              <label>Image width (px) <input data-cam="image_w" type="number" min="1" step="1"></label>
+              <label>Image height (px) <input data-cam="image_h" type="number" min="1" step="1"></label>
+              <label data-tip="Focal length|The real focal length, not the 35 mm equivalent.">Focal length (mm) <input data-cam="focal" type="number" min="0" step="any"></label>
+            </div>
+            <div class="pgrid">
+              <label data-tip="Fastest photo|The shortest time between two photos your camera can keep up. SIRB warns when the speed asks for more. Blank = not checked.">Fastest photo (s) <input data-cam="min_interval" type="number" min="0" max="60" step="any" placeholder="unknown"></label>
+              <label data-tip="Direction|Landscape: the long side of the photo lies across the flight line. Portrait: along it.">Mounted <select id="camPortrait"><option value="">Landscape</option><option value="1">Portrait</option></select></label>
+              <label data-tip="Height|Above the launch spot. Changing it changes the ground detail.">Height (m) <input data-g="altitude" type="number" min="5" max="120" step="any"></label>
+              <label data-tip="Ground detail|How much ground one pixel covers. Changing it changes the height.">Detail (cm/px) <input id="gsd" type="number" min="0" step="any"></label>
+              <label data-tip="Front overlap|How much each photo shares with the next one along the line. It sets the photo spacing.">Front overlap (%) <input data-g="front_overlap" type="number" min="0" max="95" step="any"></label>
+              <label data-tip="Side overlap|How much photos share with the next line. It sets the line spacing.">Side overlap (%) <input data-g="side_overlap" type="number" min="0" max="95" step="any"></label>
+            </div>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="flight" data-for="grid">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-flight"><span class="n"></span><span class="t"><b>Flight</b><small></small></span></button>
+          <div class="swbody" id="ps-flight" hidden>
+            <div class="pgrid">
+              <label>Speed (m/s) <input data-g="speed" type="number" min="1" max="20" step="any"></label>
+              <label data-tip="Grid angle|Direction of the lines from north. Blank = along the longest edge.">Grid angle (°) <input data-g="heading" type="number" step="any" placeholder="auto"></label>
+              <label class="wide" data-tip="Photos by|Distance: even spacing at any speed. Time: for cameras triggered on a timer. Off: fly the lines without photos. Photos run on the survey lines only, never on turns or on the way home.">Photos by <select data-g="trigger"><option value="distance">Distance</option><option value="time">Time</option><option value="off">Off</option></select></label>
+            </div>
+            <details id="gridMore"><summary>Advanced <span class="muted" id="gridMoreSum"></span></summary>
+              <div class="pgrid">
+                <label data-tip="Margin|Photograph this far past the edge of the area.">Margin (m) <input data-g="margin" type="number" min="0" max="200" step="any"></label>
+                <label data-tip="Gimbal angle|-90 is straight down. Blank leaves the camera as it is. The overlap is worked out for straight down.">Gimbal (°) <input data-g="gimbal" type="number" min="-90" max="0" step="1" placeholder="leave as is"></label>
+                <label data-tip="Line spacing|Set the distance between lines by hand. Blank = from the side overlap.">Line spacing (m) <input data-g="line_spacing" type="number" min="1" step="any" placeholder="auto"></label>
+                <label data-tip="Battery|Flight time of one battery. SIRB plans to land with a fifth left. A drone's own flight time in the Fleet list comes first.">Battery (min) <input data-g="battery_min" type="number" min="1" max="240" step="any"></label>
+              </div></details>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="commands" data-for="grid">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-commands"><span class="n"></span><span class="t"><b>Extra commands</b><small></small></span></button>
+          <div class="swbody" id="ps-commands" hidden>
+            <div id="gridCommands"></div>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="settings" data-for="plugin">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-settings"><span class="n"></span><span class="t"><b>Settings</b><small></small></span></button>
+          <div class="swbody" id="ps-settings" hidden>
+            <p class="hint" id="mtDesc"></p>
+            <div id="params"></div>
+            <details id="moreSet"><summary>Advanced <span class="muted" id="moreSum"></span></summary><div id="paramsMore"></div></details>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="formation" data-for="waypoints">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-formation"><span class="n"></span><span class="t"><b>Formation</b><small></small></span></button>
+          <div class="swbody" id="ps-formation" hidden>
+            <div class="pgrid">
+              <label class="wide">Shape <select id="rtShape"></select></label>
+              <label data-tip="Spacing|Distance between neighbouring drones.">Spacing (m) <input id="rtSpacing" type="number" min="3" step="any"></label>
+              <label data-tip="Vertical separation|Each follower flies this much higher than the one before. 0 = all level.">Vertical separation (m) <input id="rtSep" type="number" step="any"></label>
+            </div>
+            <svg id="rtSvg" viewBox="-50 -50 100 100" role="img" aria-label="Formation from above"></svg>
+            <details id="rtPlaces"><summary>Positions</summary><table class="fmtable" id="rtTable"></table></details>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="photos" data-for="waypoints">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-photos"><span class="n"></span><span class="t"><b>Photos</b><small></small></span></button>
+          <div class="swbody" id="ps-photos" hidden>
+            <div class="seg" id="rtPhotos">
+              <button data-by="leader" data-tip="Leader only|Only the leader's camera and gimbal follow the actions on the route.">Leader only</button>
+              <button data-by="swarm" data-tip="Whole swarm|Followers have no mission of their own, so SIRB sends them each photo, video and gimbal command as the leader reaches it. They need a link for this.">Whole swarm</button>
+            </div>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="launch" data-for="grid plugin waypoints">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-launch"><span class="n"></span><span class="t"><b>Take-off &amp; landing</b><small></small></span></button>
+          <div class="swbody" id="ps-launch" hidden>
+            <div class="pgrid">
+              <label data-tip="Take-off order|Distance (safest): each drone waits until the one before it is a set distance clear. Fixed gap: one every N seconds. Waves: groups of N together, then a pause.">Take-off
+                <select id="loTakeoff">
+                  <option id="loDist" value="distance">Wait until clear</option>
+                  <option value="gap">Fixed gap</option>
+                  <option value="waves">Waves</option>
+                </select></label>
+              <label id="loClearW" data-tip="Clear distance|The next drone takes off once the previous one is this far from the next drone's launch spot.">Clear by (m) <input id="loClear" type="number" min="5" step="any"></label>
+              <label id="loGapW" data-tip="Gap|Seconds between take-offs.">Gap (s) <input id="loGap" type="number" min="1" step="any"></label>
+              <label id="loWaveW" data-tip="Wave size|Drones that take off together. Their launch spots should be well apart.">Wave size <input id="loWave" type="number" min="1" step="1"></label>
+              <label id="loWaveGapW" data-tip="Wave gap|Seconds between waves.">Wave gap (s) <input id="loWaveGap" type="number" min="1" step="any"></label>
+              <label id="loLandingW" data-tip="Landing order|Queued: drones hold at their transit height and land one at a time, first to arrive first. Lowest battery: the same queue, but the emptiest lands first. As they finish: each lands straight away.">Landing
+                <select id="loLanding">
+                  <option value="queue">One at a time</option>
+                  <option value="battery">Lowest battery first</option>
+                  <option value="finish">As they finish</option>
+                </select></label>
+            </div>
+            <p class="hint" id="rtLandNote" data-tip="Landing|The leader holds at the last point. Each drone climbs above the others, flies to its own launch spot and lands. The next one starts when it is down. The leader lands last.">Then the swarm lands one at a time.</p>
+          </div>
+        </li>
+        <li class="swstep pstep" data-pstep="review" data-for="grid plugin waypoints">
+          <button class="swhead" aria-expanded="false" aria-controls="ps-review"><span class="n"></span><span class="t"><b>Check &amp; save</b><small></small></span></button>
+          <div class="swbody" id="ps-review" hidden>
+            <input id="planName" placeholder="Plan name" aria-label="Plan name">
+            <div id="previewBox" hidden></div>
+            <button id="savePlan" class="primary wide" data-tip="Save plan">Save plan</button>
+            <p id="planMsg" class="hint"></p>
+          </div>
+        </li>
+        </ol>
+        <div class="planfoot">
+          <div id="planLive" class="stats" hidden></div>
+          <div id="planWarn"></div>
+          <p id="planState" class="hint"></p>
         </div>
-        <div id="dronePick" class="picks"></div>
-        <p class="hint warn" id="pickMissing"></p>
-      </section>
-
-      <section class="step"><h4><span class="n">3</span> Survey</h4>
-        <label class="f" id="mtWrap">Mission type <select id="missionType"></select></label>
-        <p class="hint" id="mtDesc"></p>
-        <div id="params"></div>
-        <details id="moreSet"><summary>More settings <span class="muted" id="moreSum"></span></summary><div id="paramsMore"></div></details>
-      </section>
-
-      <section class="step"><h4><span class="n">4</span> Take-off &amp; landing</h4>
-        <div class="pgrid">
-          <label data-tip="Take-off order|Distance (safest): each drone waits until the one before it is a set distance clear. Fixed gap: one every N seconds. Waves: groups of N together, then a pause.">Take-off
-            <select id="loTakeoff">
-              <option value="distance">Wait until clear</option>
-              <option value="gap">Fixed gap</option>
-              <option value="waves">Waves</option>
-            </select></label>
-          <label id="loClearW" data-tip="Clear distance|The next drone takes off once the previous one is this far from the next drone's launch spot.">Clear by (m) <input id="loClear" type="number" min="5" step="any"></label>
-          <label id="loGapW" data-tip="Gap|Seconds between take-offs.">Gap (s) <input id="loGap" type="number" min="1" step="any"></label>
-          <label id="loWaveW" data-tip="Wave size|Drones that take off together. Their launch spots should be well apart.">Wave size <input id="loWave" type="number" min="1" step="1"></label>
-          <label id="loWaveGapW" data-tip="Wave gap|Seconds between waves.">Wave gap (s) <input id="loWaveGap" type="number" min="1" step="any"></label>
-          <label data-tip="Landing order|Queued: drones hold at their transit height and land one at a time, first to arrive first. Lowest battery: the same queue, but the emptiest lands first. As they finish: each lands straight away.">Landing
-            <select id="loLanding">
-              <option value="queue">One at a time</option>
-              <option value="battery">Lowest battery first</option>
-              <option value="finish">As they finish</option>
-            </select></label>
-        </div>
-      </section>
-
-      <div id="previewBox" hidden></div>
-      <div class="planfoot">
-        <p id="planState" class="hint"></p>
-        <div class="row">
-          <button id="savePlan" class="primary" data-tip="Save plan|Plans it again on the server from exactly what is shown, checks separation, and adds it to Plans. Nothing is sent to the drones until you choose Write mission there.">Save plan</button>
-          <button id="discardDraft" class="ghost sm" data-tip="Discard|Throws this draft away and starts a new one.">Discard draft</button>
-        </div>
-        <p id="planMsg" class="hint"></p>
       </div>
     </div>
 
@@ -282,6 +404,7 @@
           <section id="swReview" class="swbody" hidden>
           <div id="swReviewList"></div>
           <p class="hint">The check moves nothing. It does not cover the route.</p>
+          <div id="swJoin" role="status"></div>
           <div id="swIssues" role="status"></div>
           <button class="sm" id="swPrepare" hidden>Open Fleet commands</button>
           </section>
@@ -493,6 +616,8 @@
 <script src="formation-shapes.js"></script>
 <script src="formation-editor.js"></script>
 <script src="altitude.js"></script>
+<script src="plan-commands.js"></script>
+<script src="plan-wizard.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -108,6 +108,8 @@ class Vehicle:
     behavior: str | None = None                        # id of the behavior (formation...) flying it
     took_off: bool = False                               # assigned/uploaded/armed/taking_off/executing/returning/landed
     trail: list[tuple[float, float]] = field(default_factory=list)
+    photos: list[tuple] = field(default_factory=list)  # (id, lat, lon, height, time) of every photo it reported
+    sirb_photos: bool = False                          # SIRB is triggering this drone's camera (see route.py)
 
     @property
     def connected(self) -> bool:
@@ -192,5 +194,5 @@ class Vehicle:
                           **({"radio": s.radio} if s.radio and now - s.radio["t"] < 10 else {})} for k, s in self.links.items()},
             "paused": self.paused, "paused_from": MODES.get(self.paused_from) if self.paused_from is not None else None,
             "excluded": self.excluded, "task": self.task, "task_state": self.task_state, "behavior": self.behavior,
-            "text": self.texts[-1][2] if self.texts else "",
+            "text": self.texts[-1][2] if self.texts else "", "photos": len(self.photos),
         }

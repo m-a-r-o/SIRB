@@ -25,6 +25,8 @@ class Safety:
         core.mode_listeners.append(self._on_mode_change)
         self.hooks_pause: list = []     # callables(sysids) for task engine / behaviors
         self.hooks_resume: list = []
+        self.before_resume: list = []   # async callables(vehicle): may return an async callable to run once resumed
+        self.hooks_recall: list = []    # callables(sysids) when drones are sent home or told to land
 
     # --------------------------------------------------------------- watching
     def _on_mode_change(self, v, old, new, external):
@@ -106,13 +108,19 @@ class Safety:
 
         async def back(s):
             v = self.core.vehicles[s]
-            v.paused = False
-            if not v.airborne:
-                return s, True
             mode = v.paused_from if v.paused_from not in (None, *HOLD_MODES) else None
-            if mode is None:
+            if not v.airborne or mode is None:
+                v.paused = False
                 return s, True
-            return s, await self.core.set_mode(s, mode, emergency=True)
+            after = [await h(v) for h in self.before_resume]
+            if v.excluded or not v.paused:        # taken over, or sent home, in the meantime
+                return s, False
+            v.paused = False
+            ok = await self.core.set_mode(s, mode, emergency=True)
+            for h in after:
+                if ok and h:
+                    await h()
+            return s, ok
 
         res = dict(await asyncio.gather(*(back(s) for s in go)))
         for h in self.hooks_resume:
@@ -130,6 +138,8 @@ class Safety:
             if v.task and v.task_state not in ("landed",):
                 v.task_state = "returning" if mode == RTL else "landing"
         res = dict(zip(ids, await asyncio.gather(*(self.core.set_mode(s, mode, emergency=True) for s in ids))))
+        for h in self.hooks_recall:
+            h(ids)
         self.core.event("warn", f"{label}: {sum(res.values())}/{len(ids)} drones confirmed")
         return {"result": res}
 
