@@ -97,6 +97,7 @@ async def test_reset_clears_a_flying_formation_and_its_plans(tmp_path):
         assert not snap["vehicles"] and not snap["groups"] and not snap["behaviors"] and not snap["moves"]
         assert not app.tasks.layers and json.loads((tmp_path / "plans.json").read_text()) == []
         assert [l["name"] for l in snap["links"]] == ["WiFi"]
+        assert snap["links"][0]["level"] == "idle"      # not reported as a link that failed
         assert not app.behaviors._load_saved()          # never written to a real drone 1, 2 or 3
         await app.op("sim_start", count=2)
         assert await app.ready([1, 2])
