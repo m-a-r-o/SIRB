@@ -1,10 +1,14 @@
 /* Formation drafts own an explicit member list. Manual commands use a different target. */
 'use strict';
-function createSwarmPlanner({S, $, esc, color, call, confirmBox, scopeLabel, scopeIds, scope, setTool, fmtT, planOf, map, moveLL}) {
+function createSwarmPlanner({S, $, esc, color, call, confirmBox, scopeLabel, scopeIds, scope, setTool, fmtT, planOf, map, moveLL, flight}) {
+// The tab is one list of steps in the order they are flown. Steps 1-5 edit the draft, 6-7 follow a run.
+const STEP = {ready:1, people:2, shape:3, launch:4, check:5, fly:6, land:7};
+const BODY = {1:'swReady', 2:'swPeople', 3:'swLayout', 4:'swLaunch', 5:'swReview', 6:'swMonitor', 7:'swLand'};
+const NEXT = {1:'choose who flies', 2:'choose the shape', 3:'take off', 4:'check and start', 6:'land'};
 const guide = createSwarmGuide();
 const FM = {leader:null, followers:new Set(), offsets:{}};
 let ids = [], source = '', sourceIds = [], observed = '', conflict = false;
-let view = 'edit', step = 1, initialized = false, dirty = false, pending = false;
+let step = STEP.ready, reached = STEP.ready, draftRun = null, ownRun = null, initialized = false, dirty = false, pending = false;
 let revision = 0, pass = '', checking = false, report = [], lastStatus = '', notice = '';
 let selectedRun = null, stopPending = new Set(), runningKey = '', previous, layoutKey = '';
 let simulatedIds = [];
@@ -24,12 +28,21 @@ const members = key => list(key === 'fleet' ? S.vehicles.map(v => v.sysid) : key
 function setHtml(node, html) {
   if (node._html !== html) { node.innerHTML = html; node._html = html; }
 }
-function setView(v, n = step) {
+const editing = () => step <= STEP.check;
+function setStep(n) {
   if (['flyhere','route'].includes(S.tool?.k)) setTool(null);
-  view = v; step = n; $('plan').scrollTop = 0; render();
+  step = n; reached = Math.max(reached, n);
+  render(); reveal();
+}
+// Keep the open step's controls in view, above all Stop formation, when the list is taller than the panel.
+function reveal() {
+  const panel=$('plan'), li=document.querySelector('.swstep.open');
+  panel.scrollTop=0;
+  const box=panel.getBoundingClientRect(), at=li.getBoundingClientRect();
+  if(step===STEP.fly || at.bottom>box.bottom) panel.scrollTop=at.top-box.top-panel.querySelector('.tabs').offsetHeight;
 }
 function invalidate(reason = '') {
-  revision++;
+  revision++; draftRun = null;
   lastStatus = '';
   checking = false; pass = ''; report = []; notice = reason;
   if ($('swConfirm').open) $('swConfirm').close();
@@ -136,7 +149,7 @@ $('swUndoLeader').onclick = () => {
   revisePeople(ids,source,leader,true);
   restore(layout);
 };
-$('swUseTarget').onclick = () => { step=1; choose(scopeIds(scope()),$('scope').value,null); };
+$('swUseTarget').onclick = () => { step=STEP.people; choose(scopeIds(scope()),$('scope').value,null); };
 $('swKeep').onclick = () => {
   source='custom'; sourceIds=[...ids]; observed=top(); conflict=false; dirty=true; invalidate(); render();
 };
@@ -157,7 +170,6 @@ function changePreset(k) {
 }
 let displayed = 'v';
 $('fmShape').onchange=e=>{ const k=e.target.value; e.target.value=displayed; changePreset(k); };
-document.querySelectorAll('[data-form]').forEach(b=>b.onclick=()=>changePreset(b.dataset.form));
 $('swResetShape').onclick=()=>changePreset('v');
 $('swUndo').onclick=()=>{ if(previous){ const l=previous; previous=null; restore(l); } };
 for(const id of ['fmSpacing','fmStep']) {
@@ -209,12 +221,7 @@ function layout() {
   $('fmSpacing').disabled=displayed==='custom';
   $('fmStep').placeholder=[...FM.followers].some(s=>FM.offsets[s]?.[2])?'Custom':'Level';
   drawHeights([{id:FM.leader,z:0,fixed:true},...[...FM.followers].map(id=>({id,z:FM.offsets[id]?.[2]||0}))]);
-  $('stepExample').textContent='Drag a follower vertically or use arrow keys. Heights are offsets from the leader in metres.';
   $('swUndo').disabled=!previous;
-  document.querySelectorAll('[data-form]').forEach(b=>{
-    b.classList.toggle('on',b.dataset.form===displayed);
-    b.setAttribute('aria-pressed',String(b.dataset.form===displayed));
-  });
   const key=JSON.stringify([FM.leader,ids,FM.offsets,ids.map(name)]);
   if (key!==layoutKey) {
     layoutKey=key; renderFmTable(); drawFm();
@@ -300,7 +307,7 @@ function drawFm() {
     g += `<line class="grid" x1="${m * k}" y1="-50" x2="${m * k}" y2="50"/><line class="grid" x1="-50" y1="${m * k}" x2="50" y2="${m * k}"/>`;
   }
   g += `<line class="ax" x1="0" y1="-50" x2="0" y2="50"/><line class="ax" x1="-50" y1="0" x2="50" y2="0"/>`;
-  g += `<text x="0" y="-46">forward · grid ${stepM} m</text>`;
+  g += `<text x="0" y="-45">↑ forward · ${stepM} m grid</text>`;
   if (FM.leader != null) g += `<path d="M0,-4 L3,3 L0,1.6 L-3,3 Z" fill="${color(FM.leader)}" stroke="currentColor" stroke-width=".4"/><text x="0" y="7.5">${FM.leader} lead</text>`;
   for (const s of fol) {
     const o = FM.offsets[s] || [0, 0, 0];
@@ -361,55 +368,152 @@ function needsReview() {
       if(z<min || z>120) return 'Adjust #'+id+' to stay between '+min+' and 120 m above home.';
     }
   }
-  if(!validLayout()) return 'Enter spacing of at least 3 m and a height step.';
+  if(!validLayout()) return 'Enter spacing of at least 3 m and a valid vertical separation.';
   if ([...$('behParams').querySelectorAll('input[type=number]')].some(i=>!i.validity.valid || i.value===''))
     return 'Review the numbers under Advanced settings.';
   if ([...$('fmTable').querySelectorAll('input')].some(i=>i.value==='' || !i.validity.valid))
     return 'Review the follower positions in the preview.';
   return '';
 }
+const linked = () => S.vehicles.filter(v=>v.connected);
+const plural = (n, one) => n+' '+one+(n===1?'':'s');
+function blockedAt(n) {
+  if(n===STEP.ready) return linked().length>1 ? '' : 'Connect at least two drones.';
+  return memberError() || (n>=STEP.shape ? needsReview() : '');
+}
+// A planned route also needs the leader in the air. Otherwise a pilot may bring it up later.
+const mustFly = () => route.value() ? ids : [...FM.followers];
+const toLaunch = () => ids.filter(id=>!flying(S.byId[id]));
+const currentRun = () => (S.runs||[]).find(r=>r.id===draftRun);
+const landing = () => { const r=currentRun(); return r ? participants(r) : ids; };
+const toLand = () => landing().filter(id=>['Flying','Taking off','Landing'].includes(S.byId[id]?.flight_state));
+const recipients = list => ({ids:list, scope:{type:'drones',ids:list}, label:list.map(label).join(', ')});
+const launchBlock = list => flight.takeoffBlock(list,list);
+function airState(v) {
+  if(!v?.connected) return 'Disconnected';
+  if(['Grounded','Armed'].includes(v.flight_state)) return 'On the ground';
+  if(v.flight_state==='State unknown') return 'Flight not confirmed';
+  return (v.flight_state!=='Flying'?v.flight_state:v.mode==='RTL'?'Returning':v.mode==='LAND'?'Landing':'Airborne')+' · '+v.alt+' m';
+}
+function roster(list, role) {
+  return list.map(id=>`<div class="member"><span><i style="background:${color(id)}"></i>${esc(name(id))}${role?`<small>${esc(role(id))}</small>`:''}</span><span>${esc(airState(S.byId[id]))}</span></div>`).join('');
+}
+function showReady() {
+  const on=linked();
+  setHtml($('swReadyList'),on.length ? on.map(v=>`<div class="member"><span><i style="background:${color(v.sysid)}"></i>${esc(v.name)}</span><span>${esc(kind(v.sysid))}</span></div>`).join('') : '');
+  $('swConnect').classList.toggle('primary',on.length<2);
+}
+function showLaunch() {
+  const wait=toLaunch(), block=wait.length ? launchBlock(wait) : '';
+  setHtml($('swAir'),roster(ids,id=>id===FM.leader?'Leader':'Follower'));
+  $('swTakeoff').textContent=wait.length ? 'Take off '+plural(wait.length,'drone') : 'All airborne';
+  $('swTakeoff').disabled=!wait.length || !!block || !!memberError() || !!S.launchPending || pending;
+  $('swTakeoff').classList.toggle('primary',!!wait.length);
+  // the result of the last take-off stays readable until something new blocks the next one
+  const text=S.launchPending ? 'Take-off in progress…' : block;
+  if(text) $('swLaunchState').textContent=text;
+  else if(!wait.length || $('swLaunchState')._block) $('swLaunchState').textContent='';
+  $('swLaunchState')._block=!!block && !S.launchPending;
+}
+function showLand() {
+  const list=landing(), up=toLand(), run=runs().find(r=>participants(r).some(id=>up.includes(id)));
+  setHtml($('swDown'),roster(list) || '<p class="hint">No formation members.</p>');
+  $('swHome').disabled=$('swLandHere').disabled=!up.length || !!run || !S.online;
+  $('swDownState').textContent=run ? 'Stop the formation in step 6 first. In an emergency, use the top bar.' :
+    up.length ? '' : list.length ? 'Nobody is in the air.' : '';
+  $('swEndSim').hidden=!S.sim?.running;
+}
+function stepState(n) {
+  const run=currentRun(), active=runs(), flown=run && !active.includes(run);
+  const team=run?participants(run):ids, up=team.filter(id=>flying(S.byId[id])).length;
+  const past=reached>n && !blockedAt(n), on=linked();
+  switch(n) {
+    case STEP.ready: return {done:on.length>1, note:on.length ? on.length+' connected' : 'Connect drones'};
+    case STEP.people: return run ? {done:true, note:plural(participants(run).length,'drone')+(run.leader!=null?' · '+name(run.leader)+' leads':'')} :
+      {done:past, lock:on.length||ids.length?'':'Finish step 1 first', note:reached>1&&ids.length ? plural(ids.length,'drone')+' · '+name(FM.leader)+' leads' : ''};
+    case STEP.shape: return {done:past||!!run, lock:!run&&blockedAt(STEP.people)&&'Finish step 2 first',
+      note:run&&draftRun!==ownRun ? 'Set for this run' : reached>2 ? shapeLabel()+($('fmShape').value==='custom'?'':' · '+$('fmSpacing').value+' m apart')+(route.value()?' · route':'') : ''};
+    case STEP.launch: return {done:!!run || past&&mustFly().every(id=>flying(S.byId[id])), lock:!run&&blockedAt(STEP.shape)&&'Finish step 3 first',
+      note:up ? up+' of '+team.length+' airborne' : ''};
+    case STEP.check: return {done:!!run, lock:!run&&blockedAt(STEP.shape)&&'Finish step 3 first', note:run ? 'Started' : pass ? 'Checks passed' : ''};
+    case STEP.fly: return {done:!!flown, lock:(S.runs||[]).length?'':'Finish step 5 first',
+      note:active.length ? plural(active.length,'formation')+' running' : flown ? 'Formation '+run.state : ''};
+    default: { const n=toLand().length;
+      const down=!!flown && landing().every(id=>S.byId[id]?.flight_state==='Grounded');
+      return {done:down, lock:(S.runs||[]).length||n?'':'Finish step 6 first',
+        note:down ? 'All on the ground' : run&&n ? plural(n,'drone')+' in the air' : ''}; }
+  }
+}
+function showSteps() {
+  document.querySelectorAll('.swstep').forEach(li=>{
+    const n=+li.dataset.step, open=n===step, {done,lock,note}=stepState(n), head=li.querySelector('.swhead');
+    li.classList.toggle('open',open); li.classList.toggle('done',!!done);
+    setHtml(head.querySelector('.n'),done?'✓':String(n));
+    // Closed steps show their result. What a locked step waits for is in its tip, to keep the list quiet.
+    setHtml(head.querySelector('small'),esc(open || lock ? '' : note));
+    if(lock && !open) li.dataset.tip=lock; else delete li.dataset.tip;
+    head.setAttribute('aria-expanded',String(open));
+    head.setAttribute('aria-label',`Step ${n}: ${head.querySelector('b')?.textContent || 'Connect drones'}. ${done?'Done. ':''}${lock && !open?lock:note}`);
+    if(open) head.setAttribute('aria-current','step'); else head.removeAttribute('aria-current');
+    head.disabled=pending || (!open && !!lock);
+    $(BODY[n]).hidden=!open;
+    if(open && $('swFoot').parentNode!==li) li.append($('swFoot'));
+  });
+  $('swNextStep').textContent='Next: '+NEXT[step];
+}
+function showFlightFoot(active) {
+  $('swConflict').hidden=true;
+  $('swFoot').hidden=step===STEP.land;
+  $('behMsg').textContent='';
+  $('swBack').hidden=$('behCheck').hidden=$('behStart').hidden=true;
+  $('swNextStep').hidden=false;
+  $('swNextStep').disabled=false;
+  $('swNextStep').classList.toggle('primary',!active.length);
+}
 function showEditor() {
-  const err=memberError() || (step>1 ? needsReview() : '');
+  $('swFoot').hidden=false;
+  const err=blockedAt(step);
   $('swConflict').hidden=!conflict;
   $('swConflictText').textContent='The target or group changed. The draft still has '+ids.length+' members. Current target · '+scopeLabel();
   $('swKeep').disabled=ids.some(s=>!S.byId[s]) || !ids.length;
   $('swUseTarget').textContent='Use '+scopeLabel();
-  ['swPeople','swLayout','swReview'].forEach((id,i)=>$(id).hidden=step!==i+1);
-  document.querySelectorAll('[data-fstep]').forEach(b=>{
-    b.setAttribute('aria-current',+b.dataset.fstep===step?'step':'false');
-    b.disabled=pending || (+b.dataset.fstep>step && (Boolean(err)||+b.dataset.fstep>step+1));
-  });
-  if(step===1) showPeople();
-  if(step===2) layout();
-  $('swPrepare').hidden=true;
-  if(step===3) {
+  if(step===STEP.ready) showReady();
+  if(step===STEP.people) showPeople();
+  if(step===STEP.shape) layout();
+  if(step===STEP.launch) showLaunch();
+  if(step===STEP.check) {
     setHtml($('swReviewList'),summary(behRequest()));
-    const grounded=(route.value()?ids:[...FM.followers]).filter(s=>!flying(S.byId[s]));
+    const grounded=mustFly().filter(s=>!flying(S.byId[s]));
     const checkList=report.length?report:grounded.length?['Flight not confirmed · '+grounded.map(name).join(', ')]:[];
     setHtml($('swIssues'),checkList.map(s=>`<div>${esc(s)}</div>`).join(''));
     $('swPrepare').hidden=!grounded.length && !(route.value() && S.byId[FM.leader]?.mode!=='GUIDED');
+    $('swPrepare').textContent=grounded.length?'Go to take off':'Open Fleet commands';
   }
-  $('swSummary').textContent=ids.length+' selected'+(ids.length?' · '+name(FM.leader)+' leads':'')+(step===2?' · '+shapeLabel():'');
   $('behMsg').textContent=pending?'Starting formation…':err || (checking?'Checking…':notice || (pass?'Checks passed for '+ids.length+' drones.':''));
-  $('swBack').hidden=step===1;
+  $('swBack').hidden=step===STEP.ready;
   $('swBack').disabled=pending;
-  $('swNextStep').hidden=step===3;
-  $('swNextStep').textContent=step===1?'Choose shape':'Review formation';
+  $('swNextStep').hidden=step===STEP.check;
   $('swNextStep').disabled=!!err;
-  $('behCheck').hidden=step!==3 || !!pass;
+  // one highlighted button at a time: taking off comes before moving on
+  $('swNextStep').classList.toggle('primary',step!==STEP.launch || !toLaunch().length);
+  $('behCheck').hidden=step!==STEP.check || !!pass;
   $('behCheck').disabled=checking||pending||!!err||!S.online;
-  $('behStart').hidden=step!==3||!pass;
+  $('behStart').hidden=step!==STEP.check||!pass;
   $('behStart').disabled=pending||!!err||!S.online;
 }
 function navigate(n) {
   if(pending) return;
-  if(n!==1) priorRoles=null;
-  dirty=true;
-  setView('edit',n);
+  if(n!==STEP.people) priorRoles=null;
+  if(editing() && n>STEP.ready) dirty=true;
+  setStep(n);
+}
+function advance(n) {
+  navigate(n);
+  document.querySelector(`[data-fstep="${step}"]`).focus({preventScroll:true});
 }
 document.querySelectorAll('[data-fstep]').forEach(b=>b.onclick=()=>navigate(+b.dataset.fstep));
-$('swNextStep').onclick=()=>navigate(step+1);
-$('swBack').onclick=()=>navigate(step-1);
+$('swNextStep').onclick=()=>advance(step+1);
+$('swBack').onclick=()=>advance(step-1);
 $('behCheck').onclick=async()=>{
   if(checking||pending||memberError()||needsReview()) return;
   invalidate(); checking=true;
@@ -434,11 +538,11 @@ $('behStart').onclick=()=>{
     const r=await call('beh_start',q);
     pending=false;
     if(r.ok && r.result.started) {
-      selectedRun=r.result.id;
+      selectedRun=draftRun=ownRun=r.result.id;
       $('runStatus').textContent='Waiting for run status…';
-      setView('monitor');
+      setStep(STEP.fly);
     } else {
-      report=r.ok?r.result.problems:[r.error || 'Start not acknowledged. Check Runs before retrying.'];
+      report=r.ok?r.result.problems:[r.error || 'Start not acknowledged. Check step 6 before retrying.'];
       notice='Review run status and check again.'; render();
     }
   };
@@ -487,11 +591,10 @@ function showRuns() {
   const last=stopped[0];
   if(!active.length && last && (!waiting || last.id===selectedRun) && !$('runStatus').textContent.startsWith('Could not')) {
     const count=participants(last).filter(i=>S.byId[i]?.connected && flying(S.byId[i])).length;
-    $('runStatus').textContent='Formation '+last.id+' '+last.state+'. '+count+' known airborne. Stopping a formation does not land drones.';
+    $('runStatus').textContent='Formation '+last.id+' '+last.state+'. '+count+' known airborne. They hover until you land them.';
   }
   $('swHistory').hidden=!last;
   setHtml($('swPast'),stopped.slice(0,8).map(r=>`<p>${title(r)} · ${esc(r.state)}<br>${esc(r.reason)} · ${fmtT(r.running_s)}</p>`).join(''));
-  $('swEndSim').hidden=!S.sim?.running;
 }
 $('behRuns').onclick=async e=>{
   const b=e.target.closest('button'); if(!b) return;
@@ -511,10 +614,15 @@ $('behRuns').onclick=async e=>{
   render();
 };
 $('swEndSim').onclick=()=>$('simStop').click();
-$('swEdit').onclick=$('swReturn').onclick=()=>setView('edit');
-$('swPrepare').onclick=$('swManual').onclick=()=>{ setView('manual'); $('goStation').click(); };
-$('swLive').onclick=()=>setView('monitor');
-$('swNew').onclick=()=>{
+$('swReturn').onclick=()=>{ $('swControls').hidden=true; $('plan').scrollTop=0; };
+function fleetCommands() { $('swControls').hidden=false; render(); $('goStation').click(); }
+$('swManual').onclick=$('swStation').onclick=fleetCommands;
+$('swPrepare').onclick=()=>mustFly().some(s=>!flying(S.byId[s])) ? advance(STEP.launch) : fleetCommands();
+$('swAlt').oninput=()=>{ $('toAlt').value=$('swAlt').value; $('toAlt').dispatchEvent(new Event('input')); render(); };
+$('swTakeoff').onclick=()=>flight.takeOff(()=>recipients(toLaunch()),$('swLaunchState'),launchBlock);
+$('swHome').onclick=()=>flight.returnHome(recipients(toLand()));
+$('swLandHere').onclick=()=>flight.landHere(recipients(toLand()));
+$('swNew').onclick=$('swAgain').onclick=()=>{
   const fresh=()=>{
     route.reset();
     $('fmSpacing').value=8;
@@ -525,7 +633,8 @@ $('swNew').onclick=()=>{
     $('swAdvanced').open=$('swPositions').open=false;
     renderBehParams();
     revisePeople(scopeIds(scope()),$('scope').value,null);
-    setView('edit',1);
+    reached=STEP.people;
+    setStep(STEP.people);
   };
   if(dirty) confirmBox('Replace your formation draft? Active formations will continue.',fresh,'New formation');
   else fresh();
@@ -535,53 +644,50 @@ $('swConnect').onclick=()=>$('btnConn').click();
 $('swSimulate').onclick=()=>document.querySelector('[data-tab="sim"]').click();
 function render() {
   if($('tab-swarm').hidden) { route.hide(); return; }
+  if(editing() && draftRun!==ownRun) { draftRun=null; reached=step; }   // back from a run set up elsewhere
+  if(editing() && step>STEP.ready) syncTarget();
   const active=runs();
   const busy=active.length>0 || S.vehicles.some(v=>v.armed||flying(v));
-  const empty=!S.vehicles.length && !active.length && !ids.length && view==='edit';
   guide.monitor(busy);
-  $('swEmpty').hidden=!empty;
-  $('swManual').disabled=!S.vehicles.length;
-  $('swLive').textContent='Runs'+(active.length?' ('+active.length+')':'');
-  $('swLive').disabled=!(S.runs||[]).length;
-  for(const [id,v] of [['swEdit','edit'],['swManual','manual'],['swLive','monitor']]) $(id).classList.toggle('on',view===v);
-  $('swMonitor').hidden=view!=='monitor';
-  $('swEditor').hidden=empty||view!=='edit';
-  $('swControls').hidden=view!=='manual';
-  if(view==='manual') {
+  if(step>=STEP.fly && !draftRun) draftRun=(active.find(r=>r.id===selectedRun)||active[0]||(S.runs||[]).at(-1))?.id ?? null;
+  $('swManual').disabled=$('swStation').disabled=!S.vehicles.length;
+  showSteps();
+  if(!$('swControls').hidden) {
     const targets=scopeIds(scope());
     $('flyScope').textContent='· '+scopeLabel();
     $('manualNames').textContent=targets.map(label).join(', ')||'No target selected.';
     $('swTargetWarning').hidden=!ids.length || list(targets).join()===ids.join();
   }
-  if(view==='monitor') showRuns();
-  route.display(view,step,active.find(r=>r.id===selectedRun)?.route,
+  if(step>=STEP.fly) showRuns();
+  if(step===STEP.land) showLand();
+  route.display(editing()?'edit':'monitor',step,active.find(r=>r.id===selectedRun)?.route,
     S.sim?.engine==='fast' && ids.every(sim), S.byId[FM.leader]);
-  if(view==='edit'&&!empty) {
-    syncTarget();
+  if(editing()) {
     if(lastStatus && (pass||checking||report.length) && lastStatus!==fingerprint()) invalidate('Status changed. Check again.');
     showEditor();
-  }
+  } else showFlightFoot(active);
 }
 function visit() {
-  view=runs().length?'monitor':view;
-  render(); guide.visit();
+  if(runs().length) setStep(step===STEP.land?step:STEP.fly);
+  else if(step===STEP.ready && linked().length>1) setStep(STEP.people);
+  render(); reveal(); guide.visit();
 }
 function update() {
   if(lastStatus && $('swConfirm').open && lastStatus!==fingerprint()) invalidate('Status changed. Check again.');
   if (!S.sim?.running && simulatedIds.length && ids.every(s=>simulatedIds.includes(s))) {
     route.reset();
-    initialized=false; dirty=false; conflict=false; ids=[]; step=1; view='edit'; invalidate();
+    initialized=false; dirty=false; conflict=false; ids=[]; step=reached=STEP.ready; invalidate();
   }
   simulatedIds=[...(S.sim?.sysids || [])];
   const key=runs().map(r=>r.id).join(',');
-  if(key && !runningKey && !pending && !$('tab-swarm').hidden) setView('monitor');
+  if(key && !runningKey && !pending && !$('tab-swarm').hidden) setStep(STEP.fly);
   runningKey=key;
   if(S.tool?.run && !runs().some(r=>r.id===S.tool.run&&r.state==='running')) setTool(null);
   render();
 }
 function disconnect() { invalidate('Disconnected. Reconnect and check again.'); render(); }
 function draftRole(id) {
-  if ($('tab-swarm').hidden || view!=='edit' || !initialized) return '';
+  if ($('tab-swarm').hidden || !editing() || step===STEP.ready || !initialized) return '';
   return id===FM.leader ? 'leader' : FM.followers.has(id) ? 'follower' : '';
 }
 return {visit,update,disconnect,renderBehaviorTypes,draftRole};

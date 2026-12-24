@@ -190,53 +190,24 @@
     </div>
 
     <div id="tab-swarm" class="tabbody" hidden>
-      <div class="sw-intro">
-        <div><strong>Swarm</strong>
-          <button class="sm ghost" id="swSurvey" title="Divide an area into survey routes">Plan a survey</button>
-          <button class="sm ghost" id="swHelp">Getting started</button></div>
-        <p>Choose a group and coordinate how its drones move together.</p>
+      <div class="sw-intro"><strong>Fly a formation</strong></div>
+      <div id="swConflict" hidden><p id="swConflictText"></p>
+        <button class="sm" id="swUseTarget">Use new target</button>
+        <button class="sm" id="swKeep">Keep draft</button>
       </div>
-      <div id="swNav" class="seg">
-        <button id="swEdit">Formation</button>
-        <button id="swLive">Runs</button>
-        <button id="swManual">Fleet commands</button>
-      </div>
-      <div id="swEmpty" hidden>
-        <h3>Set up a formation</h3>
-        <ol>
-          <li><b>Drones</b> · Select a group and a leader.</li>
-          <li><b>Shape</b> · Preview positions and spacing.</li>
-          <li><b>Review</b> · Check readiness before starting.</li>
-        </ol>
-        <p>Connect a fleet or create one in the simulator.</p>
-        <button class="sm" id="swConnect">Connect drones</button>
-        <button class="sm" id="swSimulate">Open simulator</button>
-      </div>
-      <div id="swControls" hidden>
-        <h3 class="sec">Fly <span class="muted" id="flyScope"></span></h3>
-        <p class="hint">Uses Command target in the top bar. This does not change an active formation.</p>
-        <p id="manualNames"></p>
-        <p id="swTargetWarning" hidden>These recipients differ from your formation. Check Command target above before sending a group command.</p>
-        <button id="goStation" class="primary sm">Open Fleet commands</button>
-        <button class="sm" id="swReturn">Back to formation</button>
-      </div>
-      <div id="swMonitor" hidden>
-        <div id="behRuns"></div>
-        <div id="runStatus" role="status"></div>
-        <details id="swHistory"><summary>Run history</summary><div id="swPast"></div></details>
-        <div class="planfoot"><button id="swNew">New formation</button>
-          <button id="swEndSim" class="sm">End simulation</button></div>
-      </div>
-      <div id="swEditor">
-        <div id="swSteps" aria-label="Formation steps">
-          <button data-fstep="1">1 Drones</button><button data-fstep="2">2 Shape</button><button data-fstep="3">3 Review</button>
-        </div>
-        <div id="swConflict" hidden><p id="swConflictText"></p>
-          <button class="sm" id="swUseTarget">Use new target</button>
-          <button class="sm" id="swKeep">Keep draft</button>
-        </div>
-        <section id="swPeople">
-          <label class="f">Choose participants<select id="swSource"></select></label>
+      <ol id="swSteps" aria-label="Formation steps">
+        <li class="swstep" data-step="1">
+          <button class="swhead" data-fstep="1" aria-expanded="false" aria-controls="swReady"><span class="n">1</span><span class="t"><small></small></span></button>
+          <section id="swReady" class="swbody" hidden>
+          <div class="row"><button class="sm" id="swConnect">Connect drones</button>
+            <button class="sm" id="swSimulate">Open simulator</button></div>
+          <div id="swReadyList"></div>
+          </section>
+        </li>
+        <li class="swstep" data-step="2">
+          <button class="swhead" data-fstep="2" aria-expanded="false" aria-controls="swPeople"><span class="n">2</span><span class="t"><b>Choose who flies</b><small></small></span></button>
+          <section id="swPeople" class="swbody" hidden>
+          <label class="f">Drones<select id="swSource"></select></label>
           <div class="row"><button class="sm" id="swChecked">Use checked</button>
             <button class="sm" id="swMembers">Edit members</button></div>
           <div id="swPicker" hidden>
@@ -244,45 +215,30 @@
             <div class="row"><button class="sm" id="swAll">Select visible</button><button class="sm" id="swNone">Clear visible</button></div>
             <div id="behFollowers"></div>
           </div>
-          <label class="f" id="swLeaderLabel">Leader<select id="behLeader"></select></label>
+          <label class="f" id="swLeaderLabel" data-tip="Leader|The leader sets the movement. Everyone else in the group follows it.">Leader (the others follow)<select id="behLeader"></select></label>
           <button id="swUndoLeader" class="sm ghost" hidden>Undo leader change</button>
-          <p class="hint" id="swRoleHint">The leader sets the movement. Everyone else in this group follows.</p>
           <div id="swRoles"></div>
-        </section>
-        <section id="swLayout" hidden>
-          <div id="routeTools" hidden>
-            <div class="row">
-              <button id="routeDraw" class="sm">Draw route</button>
-              <button id="routeSquare" class="sm">Add square</button>
-              <span class="hint">Fast simulator</span>
-            </div>
-            <div id="routeEdit" hidden>
-              <div class="row">
-                <label class="chk"><input id="routeLoop" type="checkbox"> Close loop</label>
-                <button id="routeUndo" class="sm ghost">Undo point</button>
-                <button id="routeClear" class="sm ghost">Clear</button>
-              </div>
-              <p id="routeInfo" class="hint"></p>
-            </div>
-          </div>
-          <div id="swPreset" class="seg">
-            <button data-form="v">V</button><button data-form="line">Line</button><button data-form="column">Column</button>
-          </div>
+          </section>
+        </li>
+        <li class="swstep" data-step="3">
+          <button class="swhead" data-fstep="3" aria-expanded="false" aria-controls="swLayout"><span class="n">3</span><span class="t"><b>Choose the shape</b><small></small></span></button>
+          <section id="swLayout" class="swbody" hidden>
           <div class="pgrid">
             <label>Shape <select id="fmShape"><option value="v">V (behind)</option><option value="line">Line abreast</option><option value="column">Column (trail)</option>
           <option value="echelon">Echelon right</option><option value="grid">Grid</option><option value="circle">Circle round leader</option><option value="custom" disabled>Custom</option></select></label>
             <label>Spacing (m) <input id="fmSpacing" type="number" min="3" step="any" value="8"></label>
           </div>
-          <label class="row">Vertical step (m) <input id="fmStep" type="number" step="any" placeholder="Level" style="width:100px"></label>
-          <div class="row"><strong>Side view</strong><button class="sm" id="levelSlots">Level all</button></div>
-          <div class="heightDiagram" id="setupHeights"></div>
-          <p class="hint" id="stepExample"></p>
           <div id="swDiagram">
+            <div class="viewName" data-tip="Top view|The arrow is the leader. Drag a follower to move its place.">Top view <span class="muted">· drag to move</span></div>
             <svg id="fmSvg" viewBox="-50 -50 100 100" aria-label="Formation preview"></svg>
             <div class="row"><button class="sm ghost" id="swExpand">Expand preview</button>
               <button class="sm ghost" id="swUndo">Undo</button><button class="sm ghost" id="swResetShape">Reset</button></div>
           </div>
-          <p class="hint">Triangle = leader. Drag a numbered follower to move its slot.</p>
+          <div id="swHeights">
+            <label class="row" data-tip="Vertical separation|Each follower flies this much higher than the one before it. A negative number stacks them downwards. Empty keeps everyone level with the leader.">Vertical separation (m) <input id="fmStep" type="number" step="any" placeholder="Level"></label>
+            <div class="viewName" data-tip="Side view|The formation seen from the side. The dashed line is the leader's height. Drag a follower, or select it and press the up or down arrow key.">Side view <span class="muted">· drag up or down</span><button class="sm ghost" id="levelSlots">Level all</button></div>
+            <div class="heightDiagram" id="setupHeights"></div>
+          </div>
           <details id="swPositions" hidden><summary>Edit positions</summary>
             <button id="fmCapture" class="sm">Use current positions</button>
             <table id="fmTable" class="fmtable"></table>
@@ -294,25 +250,86 @@
             <div id="behParams"></div>
             <button class="sm" id="swDefaults">Restore defaults</button>
           </details>
-        </section>
-        <section id="swReview" hidden>
+          <div id="routeTools" hidden>
+            <h4 data-tip="Leader's route|Fast simulator only. Skip it to move the leader yourself in step 6.">Leader’s route <span class="muted">· optional</span></h4>
+            <div class="row">
+              <button id="routeDraw" class="sm">Draw route</button>
+              <button id="routeSquare" class="sm">Add square</button>
+            </div>
+            <div id="routeEdit" hidden>
+              <div class="row">
+                <label class="chk"><input id="routeLoop" type="checkbox"> Close loop</label>
+                <button id="routeUndo" class="sm ghost">Undo point</button>
+                <button id="routeClear" class="sm ghost">Clear</button>
+              </div>
+              <p id="routeInfo" class="hint"></p>
+            </div>
+          </div>
+          </section>
+        </li>
+        <li class="swstep" data-step="4">
+          <button class="swhead" data-fstep="4" aria-expanded="false" aria-controls="swLaunch"><span class="n">4</span><span class="t"><b>Take off</b><small></small></span></button>
+          <section id="swLaunch" class="swbody" hidden>
+          <div id="swAir"></div>
+          <div class="row"><label class="inl">Take off to <input id="swAlt" type="number" min="2" max="120" value="10" style="width:64px"> m</label>
+            <button id="swTakeoff" class="primary">Take off</button></div>
+          <p id="swLaunchState" class="hint" role="status"></p>
+          <button class="messageLink" id="swStation" data-tip="Fleet commands|Take off only some of the drones, or send other commands by hand.">Only some of them?</button>
+          </section>
+        </li>
+        <li class="swstep" data-step="5">
+          <button class="swhead" data-fstep="5" aria-expanded="false" aria-controls="swReview"><span class="n">5</span><span class="t"><b>Check and start</b><small></small></span></button>
+          <section id="swReview" class="swbody" hidden>
           <div id="swReviewList"></div>
-          <h3 class="sec">Readiness</h3>
-          <p class="hint">Check looks at links, GPS, follower availability and planned spacing. It won’t move any drones or check the route.</p>
+          <p class="hint">The check moves nothing. It does not cover the route.</p>
           <div id="swIssues" role="status"></div>
-        </section>
-        <div class="planfoot" id="swFoot">
           <button class="sm" id="swPrepare" hidden>Open Fleet commands</button>
-          <div id="swSummary"></div>
-          <div id="behMsg" role="status"></div>
-          <div class="row"><button id="swBack" class="ghost">Back</button>
-            <button id="swNextStep" class="primary">Choose shape</button>
-            <button id="behCheck" class="primary" hidden>Check formation</button>
-            <button id="behStart" class="primary" hidden>Review and start</button></div>
-        </div>
+          </section>
+        </li>
+        <li class="swstep" data-step="6">
+          <button class="swhead" data-fstep="6" aria-expanded="false" aria-controls="swMonitor"><span class="n">6</span><span class="t"><b>Fly together</b><small></small></span></button>
+          <section id="swMonitor" class="swbody" hidden>
+          <div id="behRuns"></div>
+          <div id="runStatus" role="status"></div>
+          <details id="swHistory"><summary>Run history</summary><div id="swPast"></div></details>
+          <button id="swNew" class="sm">Set up another formation</button>
+          </section>
+        </li>
+        <li class="swstep" data-step="7">
+          <button class="swhead" data-fstep="7" aria-expanded="false" aria-controls="swLand"><span class="n">7</span><span class="t"><b>Land</b><small></small></span></button>
+          <section id="swLand" class="swbody" hidden>
+          <div id="swDown"></div>
+          <div class="row"><button id="swHome" class="primary">Return to launch</button>
+            <button id="swLandHere">Land where they are</button></div>
+          <p id="swDownState" class="hint" role="status"></p>
+          <div class="row"><button id="swAgain" class="sm">New formation</button>
+            <button id="swEndSim" class="sm">End simulation</button></div>
+          </section>
+        </li>
+      </ol>
+      <div class="planfoot" id="swFoot">
+        <div id="behMsg" role="status"></div>
+        <div class="row"><button id="swBack" class="ghost">Back</button>
+          <button id="swNextStep" class="primary">Next</button>
+          <button id="behCheck" class="primary" hidden data-tip="Check formation|Looks at links, GPS, follower availability and planned spacing.">Check formation</button>
+          <button id="behStart" class="primary" hidden>Review and start</button></div>
       </div>
-      <div id="swPracticeBar">
-        <button class="sm" id="swTry">Try 3 simulated drones</button>
+      <div id="swMore">
+        <h3 class="sec">More</h3>
+        <div class="row">
+          <button class="sm" id="swTry" data-tip="Practise|A short separate exercise. It never touches your fleet.">Try 3 simulated drones</button>
+          <button class="sm" id="swHelp">Getting started</button>
+          <button class="sm" id="swManual" data-tip="Fleet commands|Take off, move, pause or land a group by hand, without a formation.">Fleet commands</button>
+          <button class="sm" id="swSurvey" data-tip="Plan a survey|Divide an area into one survey route per drone.">Plan a survey</button>
+        </div>
+        <div id="swControls" hidden>
+          <b>Fleet commands <span class="muted" id="flyScope"></span></b>
+          <p class="hint">Uses Command target in the top bar.</p>
+          <p id="manualNames"></p>
+          <p id="swTargetWarning" hidden>These are not the drones in your formation. Check Command target first.</p>
+          <button id="goStation" class="primary sm">Open Fleet commands</button>
+          <button class="sm" id="swReturn">Back to formation</button>
+        </div>
       </div>
     </div>
     <dialog id="swLarge"><div id="swCanvas"></div><button id="swShrink">Close preview</button></dialog>

@@ -1,6 +1,7 @@
 /* Map-only draft. The Fast simulator owns playback once Start is confirmed. */
 'use strict';
 function createFormationRoute({S, $, map, moveLL, setTool, changed}) {
+  const SHAPE=3;   // the route is drawn in the shape step and stays on the map after it
   const layer=L.layerGroup().addTo(map);
   let points=[], drawing=false, leader=null, allowed=false, last='';
   const loop=$('routeLoop');
@@ -77,8 +78,8 @@ function createFormationRoute({S, $, map, moveLL, setTool, changed}) {
   function display(view,step,active,fast,v) {
     leader=v;
     allowed=fast;
-    const draft=view==='edit' && step>=2;
-    const editing=draft && step===2;
+    const draft=view==='edit' && step>=SHAPE;
+    const editing=draft && step===SHAPE;
     const r=value();
     $('routeTools').hidden=!editing || !(fast||r);
     $('swLayout').classList.toggle('hasRoute',!!r);

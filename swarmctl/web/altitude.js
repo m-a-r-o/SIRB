@@ -5,6 +5,7 @@ function heightDiagram(host, color, before, change) {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('aria-label','Vertical separation in metres');
   host.replaceChildren(svg);
+  const MID=80, HALF=52;   // y of the leader's height, and how far the drawing reaches either side
   let rows=[], key='', drag=null, span=10;
   const fmt=z=>z?(z>0?'+':'')+Number(z.toFixed(1))+' m':'';
   function draw(next) {
@@ -12,17 +13,20 @@ function heightDiagram(host, color, before, change) {
     if (key===k) return;
     rows=next; key=k;
     if(!drag) span=Math.max(10, ...rows.map(r=>Math.ceil(Math.abs(r.z)/5)*5+2));
-    const width=Math.max(270,rows.length*60+38), y=z=>92-z*65/span;
-    svg.setAttribute('viewBox',`0 0 ${width} 184`);
+    const width=Math.max(290,rows.length*66+52), y=z=>MID-z*HALF/span;
+    svg.setAttribute('viewBox',`0 0 ${width} ${MID*2}`);
     svg.style.minWidth=width+'px';
-    svg.innerHTML=[span,0,-span].map(z=>`<text x="1" y="${y(z)+4}">${z>0?'+':''}${z||''}</text>
-      <path d="M32 ${y(z)} H${width}" stroke="currentColor" opacity="${z?.15:.5}" stroke-dasharray="3 4"/>`).join('')+
+    // A drone seen from the side, with an arrow and distance from the leader's height.
+    svg.innerHTML=`<text x="2" y="14" class="soft">↑ Higher</text><text x="2" y="${MID*2-6}" class="soft">↓ Lower</text>
+      <path d="M4 ${MID} H${width-4}" stroke="currentColor" opacity=".45" stroke-dasharray="4 4"/>`+
     rows.map(({id,z,fixed},i)=>{
-      const x=34+(width-34)*(i+.5)/rows.length, cy=y(z);
+      const x=44+(width-48)*(i+.5)/rows.length, cy=y(z), up=z>0, gap=Math.abs(cy-MID);
+      const arrow=gap>11 ? `<path d="M0 ${MID-cy} V${up?13:-13}${gap>22?` m-4 ${up?5:-5} l4 ${up?-5:5} l4 ${up?5:-5}`:''}" fill="none" stroke="${color(id)}" stroke-width="2"/>` : '';
       return `<g transform="translate(${x} ${cy})" ${fixed?'':`role="slider" aria-label="Drone ${id} height offset" aria-orientation="vertical" aria-valuemin="-${span}" aria-valuemax="${span}" aria-valuenow="${z}" tabindex="0" data-lift="${id}"`}>
-       <path d="M-25 0H25" stroke="${color(id)}" stroke-width="2" stroke-dasharray="1 4"/>
-       <circle r="12" stroke="currentColor" fill="${color(id)}"/><text text-anchor="middle" y="4" style="fill:#111;font-weight:bold">${id}</text>
-       <text text-anchor="middle" y="${cy<50?26:-16}">${fixed?'Leader':fmt(z)}</text></g>`;
+       ${arrow}<rect x="-28" y="-15" width="56" height="30" fill="transparent"/>
+       <path d="M-19 -2H19M-19 -2V-7M19 -2V-7M-27 -7H-11M11 -7H27" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+       <circle r="10" stroke="currentColor" fill="${color(id)}"/><text text-anchor="middle" y="4" style="fill:#111;font-weight:bold">${id}</text>
+       <text text-anchor="middle" y="${z<0?26:-15}" style="font-weight:600">${fixed?'Leader':fmt(z)}</text></g>`;
     }).join('');
   }
   svg.onpointerdown=e=>{
@@ -35,7 +39,7 @@ function heightDiagram(host, color, before, change) {
   svg.onpointermove=e=>{
     if(drag?.pointer!==e.pointerId || !(e.buttons & 1)) return;
     const y=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse()).y;
-    change(drag.id,Math.round(2*span*Math.max(-1,Math.min(1,(92-y)/65)))/2);
+    change(drag.id,Math.round(2*span*Math.max(-1,Math.min(1,(MID-y)/HALF)))/2);
   };
   const release=e=>{ if(drag?.pointer===e.pointerId) drag=null; };
   for(const event of ['pointerup','pointercancel','lostpointercapture']) svg.addEventListener(event,release);
@@ -165,7 +169,7 @@ function createAltitude({S,$,esc,color,map,target,call,confirmBox,simulated}) {
   const dialog=document.createElement('dialog');
   dialog.id='heightEditor';
   dialog.innerHTML=`<div class="row"><strong id="heightTitle"></strong><button class="sm" id="closeHeights">Close</button></div>
-    <p id="heightHint"></p><div class="row"><label>Vertical step (m) <input id="levelStep" type="number" step="0.5" value="3"></label>
+    <p id="heightHint"></p><div class="row"><label>Vertical separation (m) <input id="levelStep" type="number" step="0.5" value="3"></label>
     <button id="spreadLevels" class="sm">Space evenly</button></div>
     <div id="liveHeights" class="heightDiagram"></div>
     <div id="heightRows"></div><p id="heightError" role="status"></p>
@@ -225,7 +229,7 @@ function createAltitude({S,$,esc,color,map,target,call,confirmBox,simulated}) {
       const members=[run.leader,...run.followers.map(f=>f.sysid)];
       if(ids.some(id=>!members.includes(id))) { $('commandResult').textContent='Select one formation at a time.';return; }
       const followers=run.followers.filter(f=>ids.includes(f.sysid)).map(f=>f.sysid);
-      if(!followers.length) { $('commandResult').textContent='Select a follower or open Swarm / Runs to adjust offsets.';return; }
+      if(!followers.length) { $('commandResult').textContent='Select a follower or open step 6 in Swarm to adjust offsets.';return; }
       open(followers,run);
     } else open(ids);
   };

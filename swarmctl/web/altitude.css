@@ -9,11 +9,13 @@
 #elevGap {margin:8px 0; font-size:12px; font-weight:600}
 #altProfile .hint {margin:4px 0}
 #heightEditor {max-height:88vh;overflow:auto;max-width:440px}
-#heightEditor input,#swLayout #fmStep {width:74px}
+#heightEditor input {width:74px}
+#swLayout #fmStep {width:98px}
+.heightDiagram text.soft {fill:var(--muted);font-size:11px}
 #heightRows label {padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
 #heightError {color:var(--danger)}
 .heightDiagram {overflow-x:auto;background:var(--panel2);border-radius:8px;margin:8px 0;padding:4px}
 .heightDiagram svg {display:block;width:100%;user-select:none}
 .heightDiagram [data-lift] {cursor:ns-resize;touch-action:none}
 .heightDiagram [data-lift]:focus circle,.heightDiagram [data-lift]:hover circle {stroke-width:3}
-#swLayout .row:has(#levelSlots),#swLayout .row:has(#fmStep){justify-content:space-between;margin:7px 0}
+#swLayout .row:has(#fmStep){justify-content:space-between;margin:7px 0}

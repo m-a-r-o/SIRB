@@ -537,10 +537,10 @@ for (const action of ['Pause','Rtl','Land','Resume']) {
   $('quick'+action).onclick=()=>$('btn'+action).click();
 }
 function simulated(id) { return !!S.sim?.sysids.includes(id); }
-function takeoffBlock(ids) {
+function takeoffBlock(ids, wanted=scopeIds(scope())) {
   if (!S.online) return 'Waiting for the ground station';
   if (!ids.length) return S.vehicles.length?'Select recipients':'Connect a drone or start a simulation';
-  if (ids.length!==scopeIds(scope()).length) return 'A recipient is missing. Review the selection.';
+  if (ids.length!==wanted.length) return 'A recipient is missing. Review the selection.';
   if (ids.some(simulated) && !ids.every(simulated)) return 'Select live or simulated drones separately';
   if (!$('toAlt').value || !$('toAlt').checkValidity()) return 'Enter a height from 2 to 120 m';
   const blocked=ids.filter(id=>S.byId[id].takeoff_problem);
@@ -571,7 +571,8 @@ function renderStation() {
   $('quickMove').disabled=$('btnFlyHere').disabled=!S.online || !ids.length ||
     ids.some(id=>!!canMove(S.byId[id]));
 }
-$('toAlt').oninput=renderStation;
+// The Swarm tab's take-off step shows the same height: one value, two places to type it.
+$('toAlt').oninput=()=>{ $('swAlt').value=$('toAlt').value; renderStation(); };
 
 function renderScope() {
   const sel = $('scope'), cur = sel.value || 'fleet';
@@ -619,8 +620,10 @@ function pauseScope() {
 }
 $('btnPause').onclick = pauseScope;
 $('btnResume').onclick = () => openResume(target().scope);
-$('btnRtl').onclick = () => { const t = target(); if (needTarget(t, 'RTL')) confirmBox(`Return to launch (${t.label}): each flies home at its own RTL altitude and lands.`, () => call('rtl', { scope: t.scope })); };
-$('btnLand').onclick = () => { const t = target(); if (needTarget(t, 'Land')) confirmBox(`Land where they are now: ${t.label}?`, () => call('land', { scope: t.scope })); };
+const returnHome = t => { if (needTarget(t, 'RTL')) confirmBox(`Return to launch (${t.label}): each flies home at its own RTL altitude and lands.`, () => call('rtl', { scope: t.scope })); };
+const landHere = t => { if (needTarget(t, 'Land')) confirmBox(`Land where they are now: ${t.label}?`, () => call('land', { scope: t.scope })); };
+$('btnRtl').onclick = () => returnHome(target());
+$('btnLand').onclick = () => landHere(target());
 document.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.target.closest('input,select,textarea,button,dialog')) { e.preventDefault(); pauseScope(); }
   if (e.key === 'Escape' && S.tool && !e.target.closest('dialog')) setTool(null);
@@ -740,7 +743,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   renderDraft();
   drawSimSpots();
   if (b.dataset.tab === 'swarm') swarm.visit();
-  $('plan').scrollTop = b.dataset.tab === 'swarm' ? 0 : scrollForTab[b.dataset.tab] || 0;
+  if (b.dataset.tab !== 'swarm') $('plan').scrollTop = scrollForTab[b.dataset.tab] || 0;   // swarm.visit() shows its open step
 });
 /* ================================================================== planner
    One draft at a time, kept in the browser until it is saved. Every edit bumps the draft's
@@ -1644,13 +1647,13 @@ function report(r, what) {
   if (sk.length) addEvent({ level: 'warn', t: Date.now() / 1000,
     text: `${what}: skipped ${sk.map(([s, why]) => `${S.byId[s]?.name || 'Drone ' + s} (${why})`).join(', ')}` });
 }
-$('btnTakeoff').onclick = () => {
-  const alt=+$('toAlt').value, t=target(), simulation=t.ids.every(simulated);
-  if (S.launchPending || takeoffBlock(t.ids)) return;
-  const result=$('commandResult');
+// recipients() is read again after the confirmation, so a changed group cancels the take-off.
+function takeOff(recipients, result, blocked=takeoffBlock) {
+  const alt=+$('toAlt').value, t=recipients(), simulation=t.ids.every(simulated);
+  if (S.launchPending || blocked(t.ids)) return;
   confirmBox(`${simulation?'Simulation':'LIVE'} - ${t.label}. Switch to GUIDED, arm and climb to ${alt} m. Check clearance for each drone.`,
     async () => {
-      if (S.launchPending || target().ids.join()!==t.ids.join() || takeoffBlock(t.ids) ||
+      if (S.launchPending || recipients().ids.join()!==t.ids.join() || blocked(t.ids) ||
           simulation!==t.ids.every(simulated)) {
         result.textContent='Takeoff cancelled. Review recipients and readiness.';
         return;
@@ -1670,7 +1673,8 @@ $('btnTakeoff').onclick = () => {
         renderStation();
       }
     }, 'Take off');
-};
+}
+$('btnTakeoff').onclick = () => takeOff(target,$('commandResult'));
 for (const [key,op] of [['btnMode','scope_mode'],['btnDisarm','disarm']]) {
   $(key).onclick=()=>{
     const t=target(), mode=$('flyMode').value;
@@ -1708,7 +1712,8 @@ function flyHereClick(ll, tool) {
 
 /* ------------------------------------------------------------------ swarm: formation editor */
 const altitude = createAltitude({S, $, esc, color, map, target, call, confirmBox, simulated});
-const swarm = createSwarmPlanner({S, $, esc, color, call, confirmBox, scopeLabel, scopeIds, scope, setTool, fmtT, planOf, map, moveLL});
+const swarm = createSwarmPlanner({S, $, esc, color, call, confirmBox, scopeLabel, scopeIds, scope, setTool, fmtT, planOf, map, moveLL,
+  flight:{takeOff,takeoffBlock,returnHome,landHere}});
 const gRun = L.layerGroup().addTo(map);
 function drawRunTargets() {
   gRun.clearLayers();
