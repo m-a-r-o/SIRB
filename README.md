@@ -239,6 +239,7 @@ A running **Formation (ground-driven)** shows a button for each shape: V, line, 
 * Followers get the slots with the lowest total squared distance, then move together in straight lines relative to the leader. Each drone keeps its own height offset. Final slots stay at least 3 m apart.
 * Every pair is checked first, from actual positions, including the leader and other drones nearby. The plan keeps 2 m or more. If flat paths can't, drones separate by height, reshape, then return to their heights. If nothing works, the change is refused and the drones in conflict are named.
 * In flight, distances are predicted 2 s ahead on every tick. A pair heading below 2 m freezes the change: followers keep their places around the leader and back away from anything too close. So does a stale position, a lost link, Pause or a pilot taking over. Pick a shape again to continue. No setting goes below 1 m.
+* **Don't change shape near a sharp leader turn.** The freeze can come too late: see [Not done yet](#not-done-yet).
 * Right after a sharp turn the followers settle first. While changing, the group turns no faster than its outermost drone can follow.
 
 What swarmctl adds over Mission Planner's formation:
@@ -360,7 +361,7 @@ SITL drones can also be started outside the program: `python tools/sitl_fleet.py
 
 ## Not done yet
 
-* Formations haven't flown on real hardware yet (SITL and the fake fleet only). Forming up and shape changes check distances; swinging round when the leader turns sharply in normal flight does not yet.
+* Formations haven't flown on real hardware yet (SITL and the fake fleet only). **Sharp leader turns are not safe yet.** In SITL, with the leader at 5 m/s, 8 m spacing and everyone level, followers passed as close as 0.4 m to the leader just after 90° corners. It happened during shape changes, where the freeze came too late to prevent it, and drones also came within 1.3 m in normal flight, where distances aren't checked. Until this is fixed, use vertical separation of at least 2 m, turn gently and slowly, and change shape only while the leader flies straight or hovers.
 * The Windows exe is built and smoke-tested by CI (it starts and finds simulated drones), but nobody has clicked through it on a Windows PC yet. The SITL download link is unverified.
 * Offline map tile cache. The map needs internet; drones and plans still show without it.
 * At large drone counts, transit altitudes repeat every 8 drones. The separation checker flags the resulting conflicts but doesn't fix them yet; time-based deconfliction is the next planner step.
