@@ -96,6 +96,13 @@ class Behavior:
     def on_follower_dropped(self, swarm, sysid: int, reason: str):
         pass
 
+    def on_leader_lost(self, swarm):
+        """Called when the leader's position is lost, before followers are told to hold."""
+
+    def live(self, swarm) -> dict:
+        """Extra state for the UI while the behavior runs."""
+        return {}
+
 
 BEHAVIORS: dict[str, type[Behavior]] = {}
 
@@ -134,6 +141,7 @@ class BehaviorRun:
         self.leader_id = leader
         self.member_ids = list(followers)
         self.offsets = offsets
+        self.layout: dict = {}                # shape and spacing it was set up with, if known
         self.state = "starting"
         self.reason = ""
         self.altitude_revision = 0
@@ -184,7 +192,7 @@ class BehaviorRun:
 
     def goto(self, v, lat, lon, alt, vel=None, yaw=None):
         """Send one GUIDED target to a follower. vel = (north, east, down) m/s feed-forward."""
-        if v.sysid in self.dropped or v.paused:
+        if v.sysid in self.dropped or v.paused or v.excluded:
             return
         self.core.goto(v.sysid, lat, lon, alt, vel, yaw)
         self.targets[v.sysid] = (lat, lon, alt)
@@ -238,6 +246,7 @@ class BehaviorRun:
                 "altitude_revision": self.altitude_revision,
                 "route": self.route if self.state == "running" else None,
                 "reason": self.reason, "params": self.behavior.values(), "followers": fl,
+                "live": self.behavior.live(self) if self.state in ("running", "holding") else {},
                 "running_s": round(time.monotonic() - self.started)}
 
 
@@ -547,6 +556,10 @@ class BehaviorEngine:
             run.leader_lost_since = now
             run.state = "holding"
             run.log("leader position lost: followers holding", "warn")
+            try:
+                run.behavior.on_leader_lost(run)
+            except Exception as e:
+                run.log(f"on_leader_lost failed: {e}", "error")
             for f in run.followers:
                 run.hold(f)
         elif now - run.leader_lost_since > LEADER_LOST_S:

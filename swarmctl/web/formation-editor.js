@@ -19,6 +19,7 @@ const label = id => name(id) + ' (#' + id + ')';
 const flying = v => v?.flight_state === 'Flying';
 const sim = id => (S.sim?.sysids || []).includes(id);
 const route = createFormationRoute({S, $, map, moveLL, setTool, changed:()=>{ invalidate(); render(); }});
+const shapes = createShapeButtons({S, $, esc, color, map, call});
 const kind = id => sim(id) ? 'Simulator' : 'Connected fleet';
 const runs = () => (S.runs || []).filter(r => ['running','starting','holding'].includes(r.state));
 const participants = r => [r.leader, ...r.followers.map(f => f.sysid)].filter(s => s != null);
@@ -336,6 +337,7 @@ function drawFm() {
 function behRequest() {
   const fol = [...FM.followers].sort((a, b) => a - b);
   return { members:[...ids], simulated:ids.filter(sim), route:route.value(), kind: $('behKind').value, leader: FM.leader, followers: fol, params: behParams(),
+           shape: $('fmShape').value, spacing: +$('fmSpacing').value,
            offsets: Object.fromEntries(fol.map(s => [s, FM.offsets[s] || [0, 0, 0]])) };
 }
 function summary(q) {
@@ -564,6 +566,7 @@ function showRuns() {
       <div class="top"><b></b><span class="status running"></span></div>
       <p class="hint"></p>
       <strong class="routeState"></strong>
+      ${shapes.html(r)}
       <div class="row">
         <button class="danger sm" data-stop="${esc(r.id)}">Stop formation</button>
         <button class="sm" data-altitude="${esc(r.id)}">Altitude</button>
@@ -580,6 +583,8 @@ function showRuns() {
     const stop=card.querySelector('[data-stop]');
     stop.disabled=stopPending.has(r.id);
     setHtml(stop,stop.disabled?'Stopping…':'Stop formation');
+    shapes.update(card,r);
+    card.querySelector('[data-altitude]').disabled=!!r.live?.change;
     const move=card.querySelector('[data-lead]');
     card.querySelector('.routeState').textContent=r.route?.state||'';
     move.hidden=r.leader==null || r.state!=='running' || !!(r.route && !r.route.finished);
@@ -598,7 +603,7 @@ function showRuns() {
 }
 $('behRuns').onclick=async e=>{
   const b=e.target.closest('button'); if(!b) return;
-  if (b.dataset.altitude) return;
+  if (b.dataset.altitude || b.dataset.shape) return;
   const id=b.dataset.stop||b.dataset.lead, run=runs().find(r=>r.id===id);
   if(!run) return;
   if(b.dataset.lead) {
@@ -643,6 +648,7 @@ $('swSurvey').onclick=()=>document.querySelector('[data-tab="new"]').click();
 $('swConnect').onclick=()=>$('btnConn').click();
 $('swSimulate').onclick=()=>document.querySelector('[data-tab="sim"]').click();
 function render() {
+  if($('tab-swarm').hidden || step!==STEP.fly) shapes.leave();
   if($('tab-swarm').hidden) { route.hide(); return; }
   if(editing() && draftRun!==ownRun) { draftRun=null; reached=step; }   // back from a run set up elsewhere
   if(editing() && step>STEP.ready) syncTarget();

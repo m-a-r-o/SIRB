@@ -1,10 +1,12 @@
 """The reviewed members and the destination recipient must agree with the run."""
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from swarmctl.behaviors import BehaviorEngine
+from swarmctl.behaviors.formation import Formation
 from swarmctl.server import Server
 
 
@@ -84,3 +86,22 @@ async def test_destination_is_only_for_current_leader():
         await Server.dispatch(s, msg)
     assert s.flight.fly_to.await_count == 1
     s.behaviors.start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_shape_change_names_the_run_apart_from_the_message():
+    """The page answers by the message's own "id", so the formation can't be named by that key."""
+    s, sent = station(), []
+    behavior = Formation()
+    behavior.change_shape = Mock(return_value={"started": False, "problems": []})
+    s.behaviors.runs["b1"] = SimpleNamespace(state="running", behavior=behavior)
+    s.dispatch = lambda r: Server.dispatch(s, r)
+    ws = SimpleNamespace(send_str=AsyncMock(side_effect=lambda text: sent.append(json.loads(text))))
+    await Server._handle(s, ws, {"id": 7, "op": "beh_shape", "run": "b1", "shape": "diamond", "preview": True})
+    assert sent[0]["id"] == 7 and sent[0]["ok"]
+    assert behavior.change_shape.call_args.kwargs == {"commit": False}
+    await Server._handle(s, ws, {"id": 8, "op": "beh_shape", "run": "b1", "shape": "diamond"})
+    assert behavior.change_shape.call_args.kwargs == {"commit": True}
+    s.behaviors.runs["b1"].behavior = object()          # any other behavior
+    await Server._handle(s, ws, {"id": 9, "op": "beh_shape", "run": "b1", "shape": "diamond"})
+    assert not sent[-1]["ok"]
