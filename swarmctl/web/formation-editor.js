@@ -634,20 +634,22 @@ $('swAlt').oninput=()=>{ $('toAlt').value=$('swAlt').value; $('toAlt').dispatchE
 $('swTakeoff').onclick=()=>flight.takeOff(()=>recipients(toLaunch()),$('swLaunchState'),launchBlock);
 $('swHome').onclick=()=>flight.returnHome(recipients(toLand()));
 $('swLandHere').onclick=()=>flight.landHere(recipients(toLand()));
+function startOver(at) {
+  route.reset();
+  $('fmSpacing').value=8;
+  $('fmStep').value='';
+  $('fmShape').value='v';
+  $('swPicker').hidden=true;
+  $('swFind').value='';
+  $('swAdvanced').open=$('swPositions').open=false;
+  renderBehParams();
+  revisePeople(scopeIds(scope()),$('scope').value,null);
+  reached=at;
+  setStep(at);
+}
+function forget(gone) { if(ids.some(id=>gone.has(id)) || draftRun) startOver(STEP.ready); }
 $('swNew').onclick=$('swAgain').onclick=()=>{
-  const fresh=()=>{
-    route.reset();
-    $('fmSpacing').value=8;
-    $('fmStep').value='';
-    $('fmShape').value='v';
-    $('swPicker').hidden=true;
-    $('swFind').value='';
-    $('swAdvanced').open=$('swPositions').open=false;
-    renderBehParams();
-    revisePeople(scopeIds(scope()),$('scope').value,null);
-    reached=STEP.people;
-    setStep(STEP.people);
-  };
+  const fresh=()=>startOver(STEP.people);
   if(dirty) confirmBox('Replace your formation draft? Active formations will continue.',fresh,'New formation');
   else fresh();
 };
@@ -705,5 +707,5 @@ function draftRole(id) {
   if ($('tab-swarm').hidden || !editing() || step===STEP.ready || !initialized) return '';
   return id===FM.leader ? 'leader' : FM.followers.has(id) ? 'follower' : '';
 }
-return {visit,update,disconnect,renderBehaviorTypes,draftRole,shapeOffsets};
+return {visit,update,disconnect,forget,renderBehaviorTypes,draftRole,shapeOffsets};
 }

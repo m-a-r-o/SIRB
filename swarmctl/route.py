@@ -371,6 +371,14 @@ class Routes:
         R.job = asyncio.create_task(self._run(R, self._land(R)))
         return {}
 
+    def forget(self, ids: set[int]):
+        """The drones are being removed: end their waypoint flights without commanding anything."""
+        for k, R in list(self.runs.items()):
+            if ids & set(R.L.drones):
+                if R.job:
+                    R.job.cancel()
+                del self.runs[k]
+
     async def _run(self, R, steps):
         L = R.L
         try:

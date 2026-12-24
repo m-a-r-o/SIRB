@@ -194,6 +194,9 @@ class Server:
             if op == "plan_preview":            # read-only: nothing stored, no drone touched
                 return {"rev": r.get("rev"), "layer": t.preview(**req)}
             L = t.plan(replace=r.get("replace", False), **req)
+            if self.sim and set(L.drones) <= set(self.sim.sysids):
+                L.info["simulated"] = True      # so that resetting the simulation can clear it
+                t._changed()
             return {"layer_id": L.id, "warnings": L.warnings, "rev": r.get("rev")}
         if op == "survey_grid":                 # read-only lanes before any drone is assigned
             from .planner import survey_grid
@@ -365,6 +368,8 @@ class Server:
                                  bool(r.get("dual", False)), r.get("homes"))
         if op == "sim_stop":
             return await m.stop()
+        if op == "sim_reset":
+            return await m.reset()
         if op == "sim_speed":
             return await m.set_speed(float(r["speedup"]))
         if op == "sitl_path":

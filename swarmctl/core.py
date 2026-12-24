@@ -172,9 +172,19 @@ class Core:
             self.routes.pop(s, None)
             self._last_pos_ms.pop(s, None)
             self.registry.pop(str(s), None)
+        used = {name for r in self.routes.values() for name in r}
+        for l, _ in peers:
+            if l.name not in used:          # waiting for drones again, not a link that went silent
+                l.last_rx, l.radio = 0.0, None
         self.groups = {g: [s for s in ids if s not in gone] for g, ids in self.groups.items()}
         self.groups = {g: ids for g, ids in self.groups.items() if ids}
         self.save_registry()
+
+    def only_local(self, sysid: int) -> bool:
+        """Was this drone heard only from programs on this computer, as simulated drones are?
+        Also true if it was not heard at all."""
+        return all(isinstance(rem, tuple) and str(rem[0]).startswith("127.")
+                   for _, rem, _ in self.routes.get(sysid, {}).values())
 
     def scope_ids(self, scope: dict | None) -> list[int]:
         """scope: {"type": "fleet"} | {"type": "group", "name": ..} | {"type": "drones", "ids": [..]}"""

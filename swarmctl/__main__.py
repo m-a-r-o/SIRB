@@ -118,6 +118,7 @@ async def amain(a):
     flight = Flight(core, behaviors)
     routes = Routes(core, safety, tasks, behaviors, flight)
     sim = SimManager(core)
+    sim.connect(routes, flight, behaviors, tasks)
     await core.start()
     await tasks.start()
     behaviors.start_background()
@@ -131,6 +132,8 @@ async def amain(a):
     except OSError:
         print(f"Port {a.http_port} is busy: is swarmctl already running? Try --http-port 8081")
         return
+    # only now that the port is ours: a second launch must not touch the running one's drones
+    sweep = asyncio.create_task(sim.sweep())
     if a.sim:
         await sim.start("fast", a.sim, a.sim_groups, a.sim_speedup, a.sim_lat, a.sim_lon, a.sim_dual)
     url = f"http://{'127.0.0.1' if a.host == '0.0.0.0' else a.host}:{a.http_port}/"
@@ -139,6 +142,7 @@ async def amain(a):
         open_window(url, data, a.browser)
     await stop.wait()
     print("Shutting down…")
+    await sweep
     for r in behaviors.active():
         await behaviors.stop(r.id, "swarmctl closing")
     await sim.stop()

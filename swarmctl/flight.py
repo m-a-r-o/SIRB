@@ -49,6 +49,11 @@ class Flight:
             if job and not job.done():
                 job.cancel()
 
+    def forget(self, ids):
+        self.cancel_takeoffs(ids)
+        for s in ids:
+            self.moves.pop(s, None)
+
     async def takeoff(self, scope, alt: float, stagger: float = 1.0) -> dict:
         alt = float(alt)
         if not 2 <= alt <= MAX_TAKEOFF_ALT:
