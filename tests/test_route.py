@@ -125,7 +125,9 @@ async def reach(rig, L, phase, timeout=90):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("n", [1, 3, 5])
 async def test_whole_flight(n):
-    async with Rig("fast", n, speedup=5) as rig:
+    # 3x, not 5x: AUTO is confirmed by the next heartbeat, up to 1 s of real time later, and only then do the
+    # followers' cameras start. At 5x that is up to 25 m of flight and costs them 2-3 of the photos counted below.
+    async with Rig("fast", n, speedup=3) as rig:
         L = rig.route(ROUTE, photos_by="swarm")
         w = Watch(rig)
         await rig.write(L)
@@ -133,7 +135,7 @@ async def test_whole_flight(n):
         await rig.tasks.launch(L.id)
         await reach(rig, L, "flying the route")
         assert rig.v(1).mode == AUTO and all(rig.v(s).mode == GUIDED for s in rig.ids[1:])
-        await rig.finish(L, 90)
+        await rig.finish(L, 150)
         await asyncio.sleep(0.2)                        # let it see the last landing
         w.task.cancel()
         assert w.closest >= 3 and w.landing == 1 and w.order[-1] == 1 and len(w.order) == n
