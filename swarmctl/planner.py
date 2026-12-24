@@ -31,6 +31,8 @@ DO_SET_CAM_TRIGG_DIST = 206
 FENCE_INCLUSION = 5001
 FENCE_EXCLUSION = 5002
 
+PLACES = (16, 17, 18, 19, 31, 82, 94)     # commands that fly to a position
+
 FRAME_GLOBAL_REL = 3      # MAV_FRAME_GLOBAL_RELATIVE_ALT
 FRAME_MISSION = 2         # MAV_FRAME_MISSION (for DO_ commands)
 
@@ -51,6 +53,7 @@ class MissionItem:
     frame: int = FRAME_GLOBAL_REL
     lane: int | None = None   # survey lane index, for progress tracking
     kind: str = ""            # human label: takeoff, transit, lane, land...
+    raw: bool = False         # lat and lon hold plain numbers (x and y of a command without a position)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -324,6 +327,7 @@ class Layer:
     visible: bool = True
     status: str = "saved"         # saved | uploaded | running | done
     launch: dict = field(default_factory=dict)   # take-off / landing options, see LAUNCH_DEFAULTS
+    info: dict = field(default_factory=dict)     # numbers for the whole plan (photo spacing, batteries...)
 
     def to_dict(self) -> dict:
         return {
@@ -334,7 +338,7 @@ class Layer:
             "missions": {str(k): [i.to_dict() for i in v] for k, v in self.missions.items()},
             "fences": {str(k): v for k, v in self.fences.items()},
             "stats": {str(k): v for k, v in self.stats.items()},
-            "warnings": self.warnings,
+            "warnings": self.warnings, "info": self.info,
         }
 
 
@@ -370,8 +374,8 @@ def path_of(mission: list[MissionItem], home: tuple[float, float]) -> list[tuple
     for it in mission:
         if it.command == NAV_TAKEOFF:
             pts.append((pts[-1][0], pts[-1][1], it.alt))
-        elif it.command in (NAV_WAYPOINT, NAV_LOITER_TIME):
-            pts.append((it.lat, it.lon, it.alt))
+        elif it.command in PLACES:
+            pts.append((*((it.lat, it.lon) if it.lat or it.lon else pts[-1][:2]), it.alt))
         elif it.command == NAV_LAND:
             lat, lon = (it.lat, it.lon) if it.lat or it.lon else pts[-1][:2]
             pts.append((lat, lon, pts[-1][2]))
@@ -559,11 +563,12 @@ def _sample(path, frame: LocalFrame, speed: float, climb: float, t0: float, dt: 
 def separation_check(paths: dict[int, list[tuple[float, float, float]]], *, speed: float = 8.0,
                      starts: dict[int, float] | None = None, stagger_s: float = 4.0,
                      min_h: float = 10.0, min_v: float = 4.0, dt: float = 0.5,
-                     landing_queued: bool = False) -> list[str]:
+                     landing_queued: bool = False, together: Iterable[set] = ()) -> list[str]:
     """Fly every path at nominal speed, each starting at its launch time (`starts`, seconds after
     Launch; default stagger_s apart in id order), and report any pair that comes closer than min_h
     horizontally while within min_v vertically. 0.5 s steps: two drones closing at 10 m/s move
-    5 m between samples, well inside the 10 m limit, so a crossing cannot slip between steps."""
+    5 m between samples, well inside the 10 m limit, so a crossing cannot slip between steps.
+    Drones in the same `together` set fly in formation: they are close on purpose."""
     if len(paths) < 2:
         return []
     first = next(iter(paths.values()))[0]
@@ -584,6 +589,8 @@ def separation_check(paths: dict[int, list[tuple[float, float, float]]], *, spee
     warnings = []
     for i in range(len(ids)):
         for j in range(i + 1, len(ids)):
+            if any(ids[i] in t and ids[j] in t for t in together):
+                continue
             both = airborne[i] & airborne[j]
             if not both.any():
                 continue

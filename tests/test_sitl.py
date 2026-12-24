@@ -36,6 +36,17 @@ async def wait_for(cond, timeout, step=0.2):
     return cond()
 
 
+async def settled(core, seconds=20):
+    """On the ground in STABILIZE, ArduPilot says it is ready before it has the position estimate GUIDED needs."""
+    good = 0
+    for _ in range(300):
+        good = good + 1 if not any(v.launch_problem() for v in core.vehicles.values()) else 0
+        if good > seconds * 5:
+            return True
+        await asyncio.sleep(0.2)
+    return False
+
+
 @pytest.mark.asyncio
 async def test_sitl_mission_pause_resume_rtl():
     load_plugins()
@@ -54,6 +65,7 @@ async def test_sitl_mission_pause_resume_rtl():
         assert await wait_for(lambda: len(core.vehicles) == N, 30), "SITL drones did not appear"
         ok = await wait_for(lambda: all(v.home and v.gps_fix >= 3 and v.prearm_ok for v in core.vehicles.values()), 120)
         assert ok, {s: (v.home, v.gps_fix, v.prearm_ok, v.texts[-1:] if v.texts else "") for s, v in core.vehicles.items()}
+        assert await settled(core)
 
         area = [offset_ll(*HOME, n, e) for n, e in [(40, -60), (40, 120), (240, 120), (240, -60)]]
         L = tasks.plan(kind="split", mission_type="Grid survey",
@@ -110,6 +122,7 @@ async def test_sitl_survey_follows_planned_path():
         ids = list(range(1, N + 1))
         assert await wait_for(lambda: len(core.vehicles) == N, 30), "SITL drones did not appear"
         assert await wait_for(lambda: all(v.home and v.gps_fix >= 3 and v.prearm_ok for v in core.vehicles.values()), 120)
+        assert await settled(core)
         area = [offset_ll(*HOME, n, e) for n, e in [(30, -50), (30, 90), (110, 90), (110, -50)]]
         L = tasks.plan(kind="split", mission_type="Grid survey",
                        params={"altitude": 15, "speed": 5, "lane_spacing": 15}, area=area, nofly=[], drones=ids)
@@ -182,7 +195,8 @@ async def test_sitl_leader_follower(kind):
         ids = list(range(1, N + 1))
         assert await wait_for(lambda: len(core.vehicles) == N, 30), "SITL drones did not appear"
         assert await wait_for(lambda: all(v.home and v.gps_fix >= 3 and v.prearm_ok for v in core.vehicles.values()), 120)
-        for _ in range(6):                  # the position estimate can take a moment longer than the pre-arm flag
+        assert await settled(core)
+        for _ in range(6):
             r = await flight.takeoff({"type": "drones", "ids": [s for s in ids if not core.vehicles[s].airborne]}, 15)
             if all(core.vehicles[s].airborne for s in ids):
                 break

@@ -10,6 +10,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from .commands import label as command_label
 from .links import Link, SerialLink, TcpLink, UdpLink, mavlink
 from .vehicle import MODES, LinkStat, Vehicle, estimate_cells
 
@@ -22,6 +23,11 @@ STREAMS = {33: 4.0, 1: 1.0, 24: 1.0, 74: 2.0, 42: 1.0, 245: 2.0}
 QUIET = [27, 29, 36, 65, 116, 62, 129, 137, 152, 163, 178, 193, 241]
 
 ACK_IN_PROGRESS = 5
+MISSION_ERRORS = {1: "generic error", 2: "it does not support this altitude frame", 3: "it does not support this command",
+                  4: "no space left for this many items", 5: "a value is not valid", 6: "parameter 1 is not valid",
+                  7: "parameter 2 is not valid", 8: "parameter 3 is not valid", 9: "parameter 4 is not valid",
+                  10: "x or latitude is not valid", 11: "y or longitude is not valid", 12: "z or height is not valid",
+                  13: "items arrived out of order", 14: "it is not accepting missions now", 15: "cancelled"}
 
 
 def valid_position(lat, lon):
@@ -676,7 +682,9 @@ class Core:
                     elif t == "MISSION_ACK":
                         if m.type == mavlink.MAV_MISSION_ACCEPTED:
                             return
-                        raise CommandError(f"drone rejected mission (code {m.type})")
+                        bad = getattr(last_sent, "command", None)
+                        raise CommandError(f"drone rejected mission: {MISSION_ERRORS.get(m.type, f'code {m.type}')}" +
+                                           (f" at item {last_sent.seq} ({command_label(bad)})" if bad else ""))
             finally:
                 self._mission_queues.pop(sysid, None)
 

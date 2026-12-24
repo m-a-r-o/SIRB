@@ -90,3 +90,10 @@ MOT_BAT_VOLT_MAX 12.8
 # CIRCLE 		7 !
 # POSITION 		8
 # LAND 			9 !
+# a servo-triggered camera, a tilting gimbal and a relay, so camera commands can be practised
+CAM1_TYPE 1
+SERVO9_FUNCTION 10
+MNT1_TYPE 1
+SERVO10_FUNCTION 7
+RELAY1_FUNCTION 1
+RELAY1_PIN 13

@@ -26,6 +26,7 @@ class _Lesson:
         self.behavior.change = None     # the fixed starting places never cross, so there is nothing to plan
         for c, x in zip(self.copters, (0, 14, -14)):
             c.x, c.armed, c.speed = x, True, 4
+            c.params["WPNAV_SPEED"] = 400.0       # AUTO starts at this speed
             c.set_mode(GUIDED)
             c.target = (x, 0, 10)
 

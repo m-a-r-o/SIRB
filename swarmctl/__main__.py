@@ -27,6 +27,8 @@ from .connections import Connections
 from .core import Core
 from .flight import Flight
 from .missions import load_plugins
+from .photos import Photos
+from .route import Routes
 from .safety import Safety
 from .server import Server
 from .sim_manager import SimManager
@@ -111,8 +113,10 @@ async def amain(a):
     conns.setup(cli)
     safety = Safety(core)
     tasks = TaskEngine(core, safety)
+    Photos(core, safety, tasks)
     behaviors = BehaviorEngine(core, safety)
     flight = Flight(core, behaviors)
+    routes = Routes(core, safety, tasks, behaviors, flight)
     sim = SimManager(core)
     await core.start()
     await tasks.start()
@@ -121,7 +125,7 @@ async def amain(a):
 
     stop = asyncio.Event()
     server = Server(core, safety, tasks, a.host, a.http_port, sim=sim, on_quit=stop.set,
-                    conns=conns, behaviors=behaviors, flight=flight)
+                    conns=conns, behaviors=behaviors, flight=flight, routes=routes)
     try:
         await server.start()
     except OSError:

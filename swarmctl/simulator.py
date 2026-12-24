@@ -1,7 +1,8 @@
 """Lightweight fake ArduCopter fleet that speaks MAVLink 2 over UDP.
 
 It is not a flight simulator: it models just enough ArduCopter behaviour
-(modes, arming, takeoff, guided targets, AUTO missions, fences, RTL, battery)
+(modes, arming, takeoff, guided targets, AUTO missions, camera and other mission
+commands, fences, RTL, battery)
 to exercise the ground station, and is cheap enough to run 100 of them.
 For real-firmware testing use ArduPilot SITL instead.
 
@@ -17,12 +18,16 @@ import math
 import os
 import random
 import time
+from types import SimpleNamespace
 
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink.dialects.v20 import ardupilotmega as mavlink  # noqa: E402
 from shapely.geometry import Point, Polygon  # noqa: E402
 
+from . import commands as cmds  # noqa: E402
+
 STABILIZE, ALT_HOLD, AUTO, GUIDED, LOITER, RTL, LAND, BRAKE, FOLLOW = 0, 2, 3, 4, 5, 6, 9, 17, 23
+DO_COMMANDS = {i for i in cmds.CATALOGUE if not cmds.is_nav(i)}
 KNOWN_MODES = {0, 2, 3, 4, 5, 6, 9, 17, 23}
 EARTH_R = 6378137.0
 
@@ -99,6 +104,26 @@ class FakeCopter:
                        "FS_THR_ENABLE": 1.0, "FS_GCS_ENABLE": 1.0, "BATT_FS_LOW_ACT": 2.0, "BATT_FS_CRT_ACT": 1.0,
                        "BATT_LOW_VOLT": 10.5, "BATT_CRT_VOLT": 9.9, "BATT_LOW_MAH": 0.0, "BATT_CRT_MAH": 0.0, "THR_DZ": 100.0,
                        "FENCE_TYPE": 4.0, "FENCE_ACTION": 1.0, "FENCE_ALT_MAX": 100.0, "FENCE_RADIUS": 300.0}
+        # a camera on a gimbal, a free servo output (9) and one relay, so camera commands can be practised
+        self.params |= {"CAM1_TYPE": 6.0, "CAM1_INTRVAL_MIN": 0.0, "CAM_MAX_ROLL": 0.0, "CAM_AUTO_ONLY": 0.0, "MNT1_TYPE": 6.0}
+        self.params |= {f"SERVO{n}_FUNCTION": {1: 33.0, 2: 34.0, 3: 35.0, 4: 36.0}.get(n, 0.0) for n in range(1, 17)}
+        self.params |= {f"RELAY{n}_FUNCTION": float(n == 1) for n in range(1, 7)}
+        self.params |= {f"RELAY{n}_PIN": 54.0 if n == 1 else -1.0 for n in range(1, 7)}
+        self.hold_t = 0.0
+        self.t = 0.0                            # simulated seconds since start
+        self.photos = []                        # (t, lat, lon, height, mission item) of every photo taken
+        self.cam_dist = 0.0                     # photo every so many metres (0 = off)
+        self.cam_time = None                    # [seconds between photos, photos left or -1]
+        self.cam_last = None                    # (t, x, y) of the last photo, or where the distance started
+        self.video = False
+        self.servos, self.relays = {}, {}
+        self.gimbal = (0.0, 0.0)                # pitch, yaw
+        self.look = None                        # (x, y) the nose is kept pointed at
+        self.yaw_to = None                      # heading held until the next waypoint
+        self.dos = []                           # commands to run while flying to the next waypoint
+        self.jumps = {}                         # DO_JUMP item -> times already repeated
+        self.done_commands = []                 # every mission command run, for tests: (t, command, p1..p4)
+        self.corrupt = None                     # test hook: callable(item) -> item changed on read-back
         self.intervals = {0: 1.0, 245: 0.5, 33: 0.25, 1: 1.0, 24: 1.0, 74: 1.0, 42: 1.0}
         self.last_sent = {}
         self.upload = None                      # (mission_type, count, items, link)
@@ -208,7 +233,7 @@ class FakeCopter:
             self.set_mode(m.custom_mode)
         elif t == "MISSION_SET_CURRENT":
             if 0 < m.seq < len(self.mission[0]):
-                self.seq, self.hold_t = m.seq, 0.0
+                self.load(m.seq)
                 self.send_all(mavlink.MAVLink_mission_current_message(self.seq, len(self.mission[0]) - 1, 0, 0))
         elif t == "SET_POSITION_TARGET_GLOBAL_INT":
             if self.mode == GUIDED and self.armed:
@@ -244,10 +269,14 @@ class FakeCopter:
             mt, count, got, ulink = self.upload
             if m.seq == len(got):
                 got.append(m)
-            if len(got) < count:
+            refused = 0 if mt or m.command in cmds.CATALOGUE else 3        # MAV_MISSION_UNSUPPORTED
+            if refused:
+                ulink.send(mavlink.MAVLink_mission_ack_message(255, 190, refused, mt))
+                self.upload = None
+            elif len(got) < count:
                 ulink.send(mavlink.MAVLink_mission_request_int_message(255, 190, len(got), mt))
             else:
-                self.mission[mt] = got
+                self.mission[mt] = got if mt else [self.as_stored(i) for i in got]
                 if mt == 0:
                     self.seq = 0
                     self.mission_running = False
@@ -259,6 +288,8 @@ class FakeCopter:
             items = self.mission[m.mission_type]
             if m.seq < len(items):
                 it = items[m.seq]
+                if self.corrupt:
+                    it = self.corrupt(it)
                 link.send(mavlink.MAVLink_mission_item_int_message(
                     255, 190, it.seq, it.frame, it.command, 0, it.autocontinue, it.param1, it.param2, it.param3,
                     it.param4, it.x, it.y, it.z, m.mission_type))
@@ -291,9 +322,10 @@ class FakeCopter:
             self.ack(link, c, 0)
         elif c == mavlink.MAV_CMD_MISSION_START:
             ok = self.mode == AUTO and self.armed and len(self.mission[0]) > 1
-            if ok:
+            if ok and not self.mission_running:      # as ArduCopter: a mission that is already running carries on
                 self.mission_running = True
-                self.seq = 1
+                self.jumps = {}
+                self.load(1)
             self.ack(link, c, 0 if ok else 4)
         elif c == mavlink.MAV_CMD_SET_MESSAGE_INTERVAL:
             iv = m.param2
@@ -304,6 +336,13 @@ class FakeCopter:
             self.ack(link, c, 0 if msg else 3)
             if msg:
                 link.send(msg)
+        elif c in DO_COMMANDS and c != 177:
+            x, y = m.param5, m.param6
+            if c in (195, 201):
+                x, y = x * 1e7, y * 1e7
+            self.do_command(SimpleNamespace(command=c, param1=m.param1, param2=m.param2, param3=m.param3, param4=m.param4,
+                                            x=x, y=y, z=m.param7))
+            self.ack(link, c, 0)
         else:
             self.ack(link, c, 3)  # unsupported
 
@@ -330,6 +369,8 @@ class FakeCopter:
         elif mode == RTL:
             self.rtl_phase = "climb"
         elif mode == AUTO:
+            if prev != AUTO:                    # as ArduCopter: AUTO starts at the default speed, looking ahead
+                self.speed, self.look = self.params["WPNAV_SPEED"] / 100.0, None
             # ArduCopter resumes the current mission item when re-entering AUTO in flight
             if self.airborne and self.seq > 0:
                 self.mission_running = True
@@ -347,6 +388,10 @@ class FakeCopter:
         step = (vmax or self.speed) * dt
         if d > 0.01:
             self.heading = (math.degrees(math.atan2(dx, dy)) + 360) % 360
+            if self.yaw_to is not None:
+                self.heading = self.yaw_to
+            elif self.look:
+                self.heading = (math.degrees(math.atan2(self.look[0] - self.x, self.look[1] - self.y)) + 360) % 360
             f = min(1.0, step / d)
             self.x += dx * f
             self.y += dy * f
@@ -363,9 +408,115 @@ class FakeCopter:
 
     def step(self, dt):
         x0, y0, z0 = self.x, self.y, self.z
-        self._step(dt)
+        # short steps while photos are being taken, so they land where they should at any simulation speed
+        n = max(1, math.ceil(dt / 0.02)) if self.armed and (self.mode == AUTO or self.cam_dist or self.cam_time) else 1
+        for _ in range(min(n, 200)):
+            self.t += dt / n
+            self._step(dt / n)
+            self.camera_step()
         if dt > 0:
             self.vel = ((self.y - y0) / dt, (self.x - x0) / dt, (self.z - z0) / dt)
+
+    # -- camera and other mission commands ------------------------------------ #
+    def take_photo(self) -> bool:
+        gap = self.params.get("CAM1_INTRVAL_MIN", 0.0)
+        if not self.params.get("CAM1_TYPE") or (self.photos and self.t - self.photos[-1][0] < gap):
+            return False
+        lat, lon = self.ll()
+        self.cam_last = (self.t, self.x, self.y)
+        self.photos.append((self.t, lat, lon, self.z, self.seq))
+        self.send_all(mavlink.MAVLink_camera_feedback_message(
+            int(self.t * 1e6), 0, 0, len(self.photos), int(lat * 1e7), int(lon * 1e7), self.z + 580, self.z,
+            0, self.gimbal[0], self.heading, 0, 0, len(self.photos)))
+        return True
+
+    def camera_step(self):
+        if self.cam_time:                       # as ArduPilot: timed photos win over photos by distance
+            every, left = self.cam_time
+            if (self.cam_last is None or self.t - self.cam_last[0] >= every) and self.take_photo() and left > 0:
+                self.cam_time = [every, left - 1] if left > 1 else None
+        elif self.cam_dist > 0 and (self.mode == AUTO or not self.params.get("CAM_AUTO_ONLY")):
+            if self.cam_last is None:
+                self.cam_last = (self.t, self.x, self.y)
+            elif math.hypot(self.x - self.cam_last[1], self.y - self.cam_last[2]) >= self.cam_dist:
+                self.take_photo()
+
+    def do_command(self, it):
+        c, p1, p2, p3 = it.command, it.param1, it.param2, it.param3
+        self.done_commands.append((round(self.t, 2), c, p1, p2, p3, it.param4))
+        if c == 178:
+            if p2 > 0 and p1 in (0, 1):
+                self.speed = p2
+        elif c == 203 and it.x == 1:
+            self.take_photo()
+        elif c == 206:
+            self.cam_dist = p1
+            self.cam_last = None if p1 <= 0 else (self.t, self.x, self.y)
+            if p3 == 1:
+                self.take_photo()
+        elif c == 2000:
+            if p3 == 1 or (p3 == 0 and p2 == 0):
+                self.take_photo()
+            else:
+                self.cam_time = [p2, int(p3) or -1]
+        elif c == 2001:
+            self.cam_time = None
+        elif c in (2500, 2501):
+            self.video = c == 2500
+        elif c == 183:
+            self.servos[int(p1)] = int(p2)
+        elif c == 181:
+            self.relays[int(p1)] = int(p2)
+        elif c in (1000, 205):
+            self.gimbal = (p1, p2 if c == 1000 else p3)
+        elif c in (195, 201):
+            self.look = self.xy(it.x / 1e7, it.y / 1e7) if it.x or it.y else None
+        elif c == 197:
+            self.look = None
+        elif c == 115:
+            self.yaw_to = self.heading = (self.heading + (p1 if p3 >= 0 else -p1) if it.param4 else p1) % 360
+
+    @staticmethod
+    def as_stored(m):
+        """The item as ArduPilot keeps it, which is what it sends back."""
+        f, c, *v = cmds.stored((m.frame, m.command, m.param1, m.param2, m.param3, m.param4, m.x, m.y, m.z))
+        return SimpleNamespace(seq=m.seq, frame=f, command=c, autocontinue=1, param1=float(v[0]), param2=float(v[1]),
+                               param3=float(v[2]), param4=float(v[3]), x=int(v[4]), y=int(v[5]), z=float(v[6]))
+
+    def load(self, seq):
+        """Go to item `seq`: the next one that moves the drone becomes current, and the commands before it
+        run while flying there."""
+        items, self.hold_t, self.yaw_to, self.dos = self.mission[0], 0.0, None, []
+        hops = 0
+        while seq < len(items) and not cmds.is_nav(items[seq].command):
+            it = items[seq]
+            if it.command == 177:
+                hops += 1
+                done = self.jumps.get(seq, 0)
+                if (it.param2 < 0 or done < it.param2) and 0 < it.param1 < len(items) and hops < 50:
+                    self.jumps[seq] = done + 1
+                    seq = int(it.param1)
+                    continue
+            else:
+                self.dos.append(it)
+            seq += 1
+        self.seq, self.cond = seq, None
+
+    def run_dos(self, dt, target=None):
+        """Run waiting commands. A condition holds back the ones after it."""
+        while self.dos:
+            it = self.dos[0]
+            if it.command == 112:
+                self.cond = (self.cond or 0.0) + dt
+                if self.cond < it.param1:
+                    return
+                self.cond = None
+            elif it.command == 114:
+                if target and math.hypot(target[0] - self.x, target[1] - self.y) > it.param1:
+                    return
+            else:
+                self.do_command(it)
+            self.dos.pop(0)
 
     def follow_step(self, dt):
         if self.lead is None or time.monotonic() - self.lead[0] > 3.0:
@@ -422,45 +573,57 @@ class FakeCopter:
 
     def auto_step(self, dt):
         items = self.mission[0]
+        if self.seq == 0:
+            self.load(1)
         if self.seq >= len(items):
+            self.run_dos(dt)
             self.mission_running = False
             return
         it = items[self.seq]
         c = it.command
+        tx, ty = self.xy(it.x / 1e7, it.y / 1e7) if cmds.located(c) and (it.x or it.y or c in (16, 82)) else (self.x, self.y)
+        self.run_dos(dt, (tx, ty))
         if c == 22:
             self.takeoff_alt = it.z
             if self.fly_to(self.x, self.y, it.z, dt):
                 self.takeoff_alt = None
                 self.advance()
-        elif c == 16:
-            tx, ty = self.xy(it.x / 1e7, it.y / 1e7)
+        elif c in (16, 82, 19):                         # waypoint or timed hold: wait here for param1 seconds
+            if self.fly_to(tx, ty, it.z, dt):
+                self.hold_t = self.hold_t + dt
+                if self.hold_t >= getattr(it, "param1", 0):
+                    self.advance()
+        elif c == 17:                                   # hold until told
+            self.fly_to(tx, ty, it.z, dt)
+        elif c in (31, 94):
             if self.fly_to(tx, ty, it.z, dt):
                 self.advance()
+        elif c == 18:                                   # circles, starting north of the centre
+            r = abs(it.param3)
+            a = self.hold_t * self.speed / max(r, 1.0)
+            if self.fly_to(tx + r * math.sin(a), ty + r * math.cos(a), it.z, dt) or self.hold_t:
+                self.hold_t += dt
+                if a >= 2 * math.pi * it.param1:
+                    self.advance()
         elif c == 21:
-            tx, ty = (self.xy(it.x / 1e7, it.y / 1e7) if (it.x or it.y) else (self.x, self.y))
             if math.hypot(tx - self.x, ty - self.y) > 1.5:
                 self.fly_to(tx, ty, self.z, dt)
             else:
                 self.land_step(dt)
-        elif c == 19:                                   # LOITER_TIME: hold here for param1 seconds
-            tx, ty = (self.xy(it.x / 1e7, it.y / 1e7) if (it.x or it.y) else (self.x, self.y))
-            if self.fly_to(tx, ty, it.z, dt):
-                self.hold_t = getattr(self, "hold_t", 0.0) + dt
-                if self.hold_t >= it.param1:
-                    self.advance()
+        elif c == 93:                                   # hover
+            self.hold_t += dt
+            if self.hold_t >= it.param1:
+                self.advance()
         elif c == 20:
             self.set_mode(RTL)
-        elif c == 178:
-            if it.param2 > 0:
-                self.speed = it.param2
-            self.advance()
         else:
             self.advance()
 
     def advance(self):
-        self.hold_t = 0.0
         self.send_all(mavlink.MAVLink_mission_item_reached_message(self.seq))
-        self.seq += 1
+        if self.dos and self.dos[0].command not in (112, 114):
+            self.run_dos(0.0)
+        self.load(self.seq + 1)
 
     def rtl_step(self, dt):
         rtl_alt = self.params["RTL_ALT"] / 100

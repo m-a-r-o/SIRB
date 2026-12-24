@@ -1,0 +1,82 @@
+/* New plan: the picker, then the same numbered steps as the Swarm tab. */
+#tab-new { font-size:13px; padding-bottom:0; display:flex; flex-direction:column; min-height:calc(100% - 43px) }
+#planEdit { display:flex; flex-direction:column; flex:1 }
+.ptgrid { display:grid; grid-template-columns:1fr 1fr; gap:10px }
+.ptype { aspect-ratio:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:10px; border-radius:10px; position:relative }
+.ptype:hover, .ptype:focus-visible { border-color:var(--accent) }
+.ptype svg { width:100%; max-width:150px }
+.ptype b { font-size:14px }
+.ptype.started::after { content:""; position:absolute; top:10px; right:10px; width:9px; height:9px; border-radius:50%; background:var(--accent) }
+.ptype path, .ptype circle { fill:none; stroke-width:2.4; stroke-linejoin:round; stroke-linecap:round }
+.ptype .ar { stroke:var(--muted); stroke-width:1.4; stroke-dasharray:4 3; fill:var(--focus-row) }
+.ptype .cut { stroke:var(--muted); stroke-width:1.4 }
+.ptype .a { stroke:var(--accent) }
+.ptype .b { stroke:var(--rtl) }
+:root[data-theme=light] .ptype .b { stroke:#c25a00 }
+.ptype circle.a { fill:var(--accent) }
+.ptype circle.b { fill:var(--rtl) }
+.ptype .pt { stroke:var(--accent); fill:var(--panel) }
+.ptype .dr { fill:var(--ink); stroke:none }
+.ptype .dr.f { fill:var(--muted) }
+#ptMore { margin-top:14px }
+#ptMore summary { cursor:pointer; font-weight:600; padding:6px 0 }
+#ptPlugins { display:grid; gap:6px }
+#ptPlugins button { text-align:left }
+.planbar { display:flex; align-items:center; gap:8px; position:sticky; top:43px; z-index:2; background:var(--panel); padding:6px 0; margin-top:-6px }
+.planbar button { white-space:nowrap; flex:none; padding-inline:9px }
+.planbar strong { font-size:15px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.steps { list-style:none; margin:0; padding:0; border-bottom:1px solid var(--line); counter-reset:step }
+#tab-new .swhead { display:flex; align-items:center; gap:10px; width:100%; padding:8px 2px; background:none; border:0; border-radius:0; text-align:left }
+#tab-new .pgrid + .pgrid { margin-top:6px }
+#tab-new .pgrid .wide { grid-column:1/-1 }
+#tab-new .pgrid { align-items:end }
+#tab-new .swbody .row { margin-bottom:6px }
+#tab-new .f { display:grid; gap:2px; margin-top:8px; font-size:12px; color:var(--muted) }
+#tab-new summary { cursor:pointer; padding:8px 0; color:var(--accent); font-weight:600 }
+#tab-new .pnext { margin-top:10px; width:100% }
+#tab-new button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+#planEdit .planfoot { margin-top:auto }
+#planLive { grid-template-columns:repeat(3,1fr); margin-bottom:4px }
+#planLive b { font-size:14px }
+#planLive b.bad { color:var(--danger) }
+#planState:empty, #planMsg:empty { display:none }
+#planWarn .warnbox { display:flex; align-items:center; gap:8px; margin:4px 0 }
+#planWarn .warnbox span { flex:1 }
+#planName { width:100%; margin-bottom:8px; font-weight:600 }
+#mtDesc:empty { display:none }
+/* route points */
+#rtPoints { list-style:none; margin:8px 0 0; padding:0; max-height:230px; overflow:auto; scrollbar-gutter:stable }
+#rtPoints:empty { display:none }
+#rtPoints li { display:flex; align-items:center; gap:4px; border-bottom:1px solid var(--line) }
+#rtPoints li.on { background:var(--focus-row) }
+#rtPoints .rtpick { flex:1; display:flex; gap:8px; align-items:center; background:none; border:0; padding:6px 4px; text-align:left }
+#rtPoints .n { flex:none; display:grid; place-items:center; width:20px; height:20px; border-radius:50%; background:#10334b; color:#fff; font-size:11px; font-weight:700 }
+#rtPoints .rtsum { color:var(--muted); font-size:12px }
+#rtPoint { margin-top:8px; padding:8px 10px; background:var(--panel2); border-radius:6px }
+#rtPoint h4 { margin:0 0 6px; font-size:13px }
+.routePin.sel { background:#53ead9; color:#10334b; border-color:#fff }
+.routePin.big { cursor:move }
+/* commands */
+.cmdwhen { margin-bottom:8px }
+.cmdwhen button { padding:4px 2px; font-size:12px }
+.cmdquick { display:flex; flex-wrap:wrap; gap:4px }
+.cmdquick .on { border-color:var(--accent) }
+.cmdsearch { margin-top:8px }
+.cmdsearch input { width:100% }
+.cmdhits { max-height:210px; overflow:auto; margin-top:4px; border:1px solid var(--line); border-radius:4px }
+.cmdhits h5 { margin:0; padding:6px 8px 2px; color:var(--muted); font-size:11px }
+.cmdhit { display:flex; justify-content:space-between; width:100%; background:none; border:0; border-radius:0; padding:5px 8px; text-align:left }
+.cmdhit:hover { background:var(--focus-row) }
+.cmdhit small { color:var(--muted) }
+.cmds { list-style:none; margin:8px 0 0; padding:0 }
+.cmd { border-top:1px solid var(--line); padding:6px 0 }
+.cmdhead { display:flex; align-items:center; gap:6px; margin-bottom:4px }
+.cmdhead select { padding:2px 4px; font-size:12px }
+#tab-new .cmd summary { padding:4px 0; font-size:12px; font-weight:400 }
+/* formation */
+#rtSvg { display:block; width:min(100%,200px); margin:8px auto; background:var(--panel2); border-radius:6px }
+#rtSvg text { font-size:4px; text-anchor:middle; fill:currentColor }
+#rtSvg .grid { stroke:var(--line); stroke-width:.3 }
+#rtTable input { width:100% }
+#confirmMsg { white-space:pre-line }
+#btnLandSwarm { margin-top:6px }
