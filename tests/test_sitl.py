@@ -15,7 +15,9 @@ import pytest
 from swarmctl.core import Core
 from swarmctl.geo import nearest_on_path, offset_ll
 from swarmctl.missions import load_plugins
+from swarmctl.planner import FENCE_INCLUSION
 from swarmctl.safety import Safety
+from swarmctl.sim_manager import SimManager
 from swarmctl.tasks import TaskEngine
 from swarmctl.vehicle import AUTO, LOITER
 
@@ -413,4 +415,34 @@ async def test_sitl_forming_up_with_everyone_on_the_wrong_side():
     finally:
         sitl.terminate()
         sitl.wait(10)
+        await core.stop()
+
+
+@pytest.mark.asyncio
+async def test_sitl_restart_forgets_the_last_simulations_fence(tmp_path):
+    """A fence around somewhere else, left by one simulation, must not stop the next one from arming."""
+    core = Core(tmp_path)
+    core.add_udp(PORT, "127.0.0.1", name="WiFi")
+    await core.start()
+    sim = SimManager(core)
+    sim.set_sitl_path(AP)
+
+    async def ready():
+        await sim.start("sitl", 1, speedup=5, lat=HOME[0], lon=HOME[1])
+        assert await wait_for(lambda: 1 in core.vehicles, 60), "SITL drone did not appear"
+        return await wait_for(lambda: core.vehicles[1].home and core.vehicles[1].prearm_ok, 90)
+
+    try:
+        assert await ready()
+        box = [offset_ll(*HOME, n, e) for n, e in [(50, 50), (50, 150), (150, 150), (150, 50)]]
+        await core.upload_mission(1, [(0, FENCE_INCLUSION, 4, 0, 0, 0, int(a * 1e7), int(b * 1e7), 0.0) for a, b in box], 1)
+        assert await core.param_set(1, "FENCE_TYPE", 4) and await core.param_set(1, "FENCE_ENABLE", 1)
+        assert await wait_for(lambda: any("breaching" in t[2] for t in core.vehicles[1].texts), 60)
+        await sim.stop()
+
+        assert await ready(), core.vehicles[1].texts
+        assert await core.param_get(1, "FENCE_ENABLE") == 0
+        assert not await core.download_mission(1, 1)
+    finally:
+        await sim.stop()
         await core.stop()

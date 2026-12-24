@@ -251,7 +251,7 @@ class SimManager:
             extra.write_text(f"SYSID_THISMAV {sysid}\nSIM_SPEEDUP {speedup:g}\n")
             cmd = [str(binary), "--model", "+", "--speedup", f"{speedup:g}", "--instance", str(sysid - 1),
                    "--home", f"{hlat},{hlon},100,0", "--defaults", f"{SITL_PARAMS},{extra}",
-                   "--sysid", str(sysid), "--serial0", f"udpclient:127.0.0.1:{port}"]
+                   "--sysid", str(sysid), "--wipe", "--serial0", f"udpclient:127.0.0.1:{port}"]
             child = subprocess.Popen(cmd, cwd=wd, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, creationflags=flags)
             self.procs.append(child)
