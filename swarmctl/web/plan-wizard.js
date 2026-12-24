@@ -3,7 +3,7 @@
 'use strict';
 const PLAN_TYPES = {divided: 'Divided grid', cross: 'Cross grid', waypoints: 'Waypoints', single: 'Single drone', plugin: 'Plugin'};
 const GRID_DEFAULTS = {altitude: 60, front_overlap: 80, side_overlap: 70, speed: 5, heading: '', trigger: 'distance',
-  margin: '', gimbal: '', line_spacing: '', battery_min: 20};
+  margin: '', gimbal: '', line_spacing: '', battery_min: 20, passes: 'together'};
 const ROUTE_DEFAULTS = {points: [], leader: null, shape: 'v', spacing: 8, sep: 0, offsets: {}, photos_by: 'leader', altitude: 30, speed: 4};
 const isGrid = t => ['divided', 'cross', 'single'].includes(t);
 
@@ -87,6 +87,7 @@ function createPlanWizard({S, $, esc, color, rpc, map, setTool, touch, renderDra
       return;
     }
     $('planType').textContent = type() === 'plugin' ? d().plugin.name : PLAN_TYPES[type()];
+    $('gridPasses').hidden = type() !== 'cross';
     const list = mine(), cur = current();
     steps.forEach(li => {
       const i = list.indexOf(li);
@@ -162,7 +163,7 @@ function createPlanWizard({S, $, esc, color, rpc, map, setTool, touch, renderDra
     changed: (redraw = true) => { if (redraw) gridList.render(); render(); touch(); }});
   function gridParams() {
     const x = g(), out = {cross: type() === 'cross', camera: camera(), commands: d().commands};
-    for (const k of Object.keys(GRID_DEFAULTS)) if (x[k] !== '' && x[k] != null) out[k] = x[k];
+    for (const k of Object.keys(GRID_DEFAULTS)) if ((k !== 'passes' || out.cross) && x[k] !== '' && x[k] != null) out[k] = x[k];
     return out;
   }
 
@@ -180,7 +181,8 @@ function createPlanWizard({S, $, esc, color, rpc, map, setTool, touch, renderDra
         + tile(info && !off ? info.photos : '–', 'photos', 'On the survey lines, all drones together.')
         + tile(info?.area_m2 ? fmtHa(info.area_m2) : '–', 'area', 'The area you drew.')
         + tile(L_ ? fmtT(longest) : '–', 'flight time', 'The longest flight, from take-off to landing. An estimate without wind.')
-        + tile(L_ ? L_.info.batteries : '–', L_?.info.batteries === 1 ? 'battery' : 'batteries', 'For the whole plan. Each battery lands with a fifth left.', L_ && L_.info.batteries > L_.drones.length);
+        + tile(L_ ? L_.info.batteries : '–', L_?.info.batteries === 1 ? 'battery' : 'batteries', 'For the whole plan. Each battery lands with a fifth left.', L_ && L_.info.batteries > L_.drones.length)
+        + (info?.timing ? tile(Math.round(info.timing.gap_m) + ' m', 'closest pass', 'The nearest any two drones are planned to come at the same height. In flight SIRB slows one down to keep them apart.') : '');
       const fast = m && m.too_fast && !off;
       const v = fast ? Math.floor(m.max_speed * 10 + 1e-6) / 10 : 0;
       setWarn(fast ? `<div class="warnbox"><span>⚠ Too fast for this camera: a photo every ${(+m.photo_interval_s).toFixed(1)} s.</span><button class="sm" data-speed="${v}">Use ${v} m/s</button></div>` : '');
