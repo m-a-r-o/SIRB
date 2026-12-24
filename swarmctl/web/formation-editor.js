@@ -37,7 +37,7 @@ function setStep(n) {
 }
 // Keep the open step's controls in view, above all Stop formation, when the list is taller than the panel.
 function reveal() {
-  const panel=$('plan'), li=document.querySelector('.swstep.open');
+  const panel=$('plan'), li=document.querySelector('#tab-swarm .swstep.open');
   panel.scrollTop=0;
   const box=panel.getBoundingClientRect(), at=li.getBoundingClientRect();
   if(step===STEP.fly || at.bottom>box.bottom) panel.scrollTop=at.top-box.top-panel.querySelector('.tabs').offsetHeight;
@@ -447,7 +447,7 @@ function stepState(n) {
   }
 }
 function showSteps() {
-  document.querySelectorAll('.swstep').forEach(li=>{
+  document.querySelectorAll('#tab-swarm .swstep').forEach(li=>{
     const n=+li.dataset.step, open=n===step, {done,lock,note}=stepState(n), head=li.querySelector('.swhead');
     li.classList.toggle('open',open); li.classList.toggle('done',!!done);
     setHtml(head.querySelector('.n'),done?'✓':String(n));
