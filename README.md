@@ -30,6 +30,8 @@ Open the **Simulate** tab. Nothing needs to be started by hand.
 | Two links | Puts each drone on two links, like SiK + Wi-Fi. |
 | Launch spots | **Row** or **Grid** with a spacing and direction, or **Click each spot** to put every drone where it will stand in the field. **Place on map** sets them by clicking; numbered markers show where each drone will appear before you start, and can be dragged. The simulated drones start exactly there. |
 
+**Stop** ends the run and removes its drones; plans you made stay and need writing again. **Reset** clears everything simulated: drones, including any left from an earlier run, with their plans, groups and formations. Real drones and their plans stay. Every ArduPilot SITL start begins with blank autopilot memory, so parameters, missions and fences from an earlier run never carry over. Plans made before version 0.3.1 aren't marked as simulated: delete those in **Plans**. If SIRB was closed without **Quit**, the next launch ends the autopilots it left running.
+
 **Mission flying speed** is not a simulator setting. It belongs to each plan (**New plan → Flight → Speed**, m/s) and is sent to the drones as part of their mission, both in simulation and for real.
 
 **Where SITL comes from:** swarmctl looks for an ArduCopter SITL binary in the path you give in the Simulate tab, in `~/swarmctl/sitl_bin`, in `~/ardupilot/build/sitl/bin/arducopter`, and in the SITL folder that Mission Planner downloads on Windows (`Documents/Mission Planner/sitl`). On Linux the tab also offers a one-click download from firmware.ardupilot.org. To build it yourself on Linux, macOS or WSL2:
@@ -303,6 +305,7 @@ swarmctl/
   server.py      web server + WebSocket API (the UI uses only this API)
   simulator.py   lightweight fake ArduCopter fleet (runs 100+ drones)
   sim_manager.py starts/stops the fast sim or ArduPilot SITL from the UI
+  sim_process.py ends autopilots left running by a SIRB that was closed abruptly
   sitl/          default SITL copter parameters (from ArduPilot, GPLv3)
   web/           the UI (Leaflet is bundled, so it works without internet)
 packaging/        PyInstaller build file

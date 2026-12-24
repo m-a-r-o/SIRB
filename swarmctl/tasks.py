@@ -262,6 +262,26 @@ class TaskEngine:
             self.uploads.pop(layer_id, None)
             self._changed()
 
+    def forget(self, ids: set[int], plans: bool = False):
+        """These simulated drones are being removed. Their plans go back to "saved", since the next drones with
+        the same numbers don't hold the missions. With `plans`, delete every plan made for simulated drones."""
+        for s in ids:
+            if job := self._launchers.pop(s, None):
+                job.cancel()
+        changed = False
+        for L in list(self.layers.values()):
+            if plans and L.info.get("simulated"):
+                del self.layers[L.id]
+            elif L.drones and set(L.drones) <= ids and L.status in ("uploaded", "running"):
+                L.status = "saved"
+            else:
+                continue
+            self.uploads.pop(L.id, None)
+            self._landq.pop(L.id, None)
+            changed = True
+        if changed:
+            self._changed()
+
     def set_visible(self, layer_id: str, visible: bool):
         self.layers[layer_id].visible = visible
         self._changed()

@@ -385,6 +385,19 @@ class BehaviorEngine:
         await self._finish(run, "stopped", reason)
         return {}
 
+    async def forget(self, ids: set[int]):
+        """These (simulated) drones are being removed: end their formations and drop every trace of them."""
+        for r in [r for r in self.runs.values() if ids & {r.leader_id, *r.member_ids}]:
+            try:
+                await asyncio.wait_for(self.stop(r.id, "simulation ended"), 5)
+            except asyncio.TimeoutError:
+                pass                        # drones that already went silent cannot confirm
+            self.runs.pop(r.id, None)
+        # never write a simulated drone's speeds to a real one that gets the same number later
+        saved = self._load_saved()
+        if any(int(s) in ids for s in saved):
+            self._write_saved({s: p for s, p in saved.items() if int(s) not in ids})
+
     async def _finish(self, run: BehaviorRun, state: str, reason: str, hold: bool = True):
         run.state, run.reason = state, reason
         if run.task and run.task is not asyncio.current_task():

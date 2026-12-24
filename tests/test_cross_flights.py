@@ -179,3 +179,16 @@ async def test_never_started_flies_home_by_itself():
         assert await wait_for(lambda: L.status == "done" and not any(rig.v(s).armed for s in rig.ids), 60)
         assert not any(v.photos for v in rig.core.vehicles.values())
         assert all(math.dist(F.to_xy(rig.v(s).lat, rig.v(s).lon), F.to_xy(*rig.v(s).home)) < 2 for s in rig.ids)
+
+
+@pytest.mark.asyncio
+async def test_a_simulation_reset_lets_go_of_the_timing():
+    async with Rig("fast", 2, speedup=5) as rig:
+        L = grid(rig)
+        await rig.write(L)
+        await rig.tasks.launch(L.id)
+        cross = rig.tasks.cross
+        assert await wait_for(lambda: L.id in cross.runs and cross.runs[L.id].started, 60)
+        rig.tasks.forget(set(rig.ids))
+        assert L.status == "saved" and L.id not in cross.status()
+        assert await wait_for(lambda: not cross.runs, 2)

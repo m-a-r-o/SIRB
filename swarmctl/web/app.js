@@ -1618,6 +1618,23 @@ $('simStart').onclick = async () => {
   if (r.ok) { S.fitted = false; gSimPrev.clearLayers(); }
 };
 $('simStop').onclick = () => confirmBox('Stop the simulation? Simulated drones disappear from the fleet.', () => call('sim_stop'), 'Stop');
+$('simReset').onclick = () => confirmBox('Reset the simulation? Simulated drones are removed, with their plans, groups and formations. Real drones and their plans stay.', async () => {
+  $('simReset').disabled = true;
+  const r = await call('sim_reset');
+  $('simReset').disabled = false;
+  if (r.ok) forgetDrones(new Set(r.result.removed));
+}, 'Reset');
+/* drop removed drones from what only this window remembers: checked drones, the open one, both drafts */
+function forgetDrones(gone) {
+  S.vehicles = S.vehicles.filter(v => !gone.has(v.sysid));
+  for (const id of gone) { delete S.byId[id]; S.selected.delete(id); }
+  if (gone.has(S.focus)) S.focus = null;
+  S.draft.drones = S.draft.drones.filter(id => !gone.has(id));
+  saveDraft(); S.preview = null; drawPreview();
+  S.fitted = false;
+  renderFleet(); renderScope(); renderDetail(true); renderDronePick(true); updateMarkers();
+  swarm.forget(gone);
+}
 $('simSpeed').onchange = () => { if (S.sim && S.sim.running) call('sim_speed', { speedup: +$('simSpeed').value }); };
 $('sitlSave').onclick = () => call('sitl_path', { path: $('sitlPath').value });
 $('sitlDl').onclick = () => call('sitl_download', { url: $('sitlUrl').value });
