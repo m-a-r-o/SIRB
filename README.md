@@ -50,7 +50,7 @@ Command-line shortcut for the fast simulator: `swarmctl --sim 5 --sim-dual --sim
 | | |
 |---|---|
 | **Divided grid** | One area, split between the drones. |
-| **Cross grid** | The same area flown twice, at right angles. |
+| **Cross grid** | The same area flown twice, at right angles. Two or more drones fly both directions at the same time. |
 | **Waypoints** | The leader flies a route and the swarm follows in formation. |
 | **Single drone** | One drone photographs its own area. |
 
@@ -68,6 +68,18 @@ Mission types from your own plugins are under **More**.
 * Photos start at the beginning of each survey line and stop at its end, so there are none on turns or on the way home.
 
 With the camera pointing down, mounted landscape: width covered = height × sensor width ÷ focal length, length covered = height × sensor height ÷ focal length, line spacing = width × (1 − side overlap), photo spacing = length × (1 − front overlap), top speed = photo spacing ÷ fastest photo interval. Portrait swaps width and length.
+
+### Cross grid, both directions at once
+
+With two or more drones, **Flight → Directions** starts on **Together, timed**. Drones work in pairs over the same ground: one flies the lines, the other the crossing lines. With an odd number, the last drone flies both directions of a smaller part. **One after the other** makes every drone fly both directions of its own strip instead.
+
+* **Planned in time.** SIRB works out where every drone is at each moment and chooses the corners to start from and a speed for each line, so two drones reach a crossing at different moments. The speeds are part of the uploaded mission and are never above the speed you set. **Closest pass** shows how near any two drones are planned to come at the same height (about 18 m at 5 m/s and 25 m at 8 m/s in most areas).
+* **Started together.** Each drone waits above its first line until all are there. If the start never comes, it flies home by itself after 15 minutes.
+* **Kept in step.** Wind and turns push real flights off the plan. If the drone that goes first at a crossing is late, SIRB slows the other one early, and stops it 8 m short if it must wait. It stays in AUTO and photos keep their spacing. The plan card says who gives way to whom.
+* **When something goes wrong.** A paused drone, or one the pilot has taken over, is waited for or kept clear of. If a drone's link is lost, SIRB assumes it carries on as planned and keeps the others clear of that. If the laptop itself stops, only the timing in the missions is left, and nothing corrects for wind.
+* A speed command, a repeat or an extra place to fly to would upset the timing. With one of those SIRB says so and each drone flies both directions.
+
+Tested in ArduPilot SITL (ArduCopter 4.6.3), not on real drones. Many drones on a small area can take longer this way, because all of them wait for the last one to arrive.
 
 ### Waypoints
 

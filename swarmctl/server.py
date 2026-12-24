@@ -75,7 +75,7 @@ class Server:
             "uploads": {L.id: self.tasks.upload_status(L.id) for L in self.tasks.layers.values() if L.id in self.tasks.uploads},
             "sim": self.sim.status() if self.sim else None,
             "behaviors": self.behaviors.status() if self.behaviors else [],
-            "routes": self.routes.status() if self.routes else {},
+            "routes": {**(self.routes.status() if self.routes else {}), **self.tasks.cross.status()},
             "moves": self.flight.moves_status() if self.flight else {},
         }
 

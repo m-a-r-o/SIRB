@@ -1358,7 +1358,7 @@ const unitOf = L_ => L_.kind === 'route' ? 'point' : 'line';
 function planText(L_) {
   const p = L_.params, i = L_.info || {};
   if (L_.kind === 'route') return `Waypoints · ${S.byId[i.leader]?.name || 'Drone ' + i.leader} leads · photos by ${p.photos_by === 'swarm' ? 'the whole swarm' : 'the leader'}`;
-  const what = L_.mission_type === 'Photo grid' ? p.cross ? 'Cross grid' : L_.kind === 'individual' ? 'Single drone' : 'Divided grid' : L_.mission_type;
+  const what = L_.mission_type === 'Photo grid' ? p.cross ? i.timing ? 'Cross grid, timed' : 'Cross grid' : L_.kind === 'individual' ? 'Single drone' : 'Divided grid' : L_.mission_type;
   const space = i.line_spacing_m || p.lane_spacing;
   return [what, `${p.altitude} m`, `${p.speed} m/s`, space && `lines ${(+space).toFixed(1)} m`, i.photo_step && `photo every ${(+i.photo_step).toFixed(1)} m`].filter(x => x && !String(x).startsWith('undefined')).join(' · ');
 }
@@ -1414,7 +1414,7 @@ function launchConfirmText(L_) {
     : lo.landing === 'battery' ? ' They land one at a time, lowest battery first.' : ' Each lands as soon as it finishes.';
   const air = L_.drones.filter(id => S.byId[id] && S.byId[id].flight_state === 'Flying');
   const inAir = air.length ? ` ${air.map(id=>'#'+id).join(', ')} ${air.length===1?'is':'are'} already flying: ${air.length===1?'it switches':'they switch'} to AUTO and start${air.length===1?'s':''} from item 1 where ${air.length===1?'it is':'they are'}.` : '';
-  return `Launch '${L_.name}': ${who}${how} and fly ${n === 1 ? 'its mission' : 'their missions'}.${n > 1 ? land : ''}${inAir} The area must be clear.`;
+  return `Launch '${L_.name}': ${who}${how} and fly ${n === 1 ? 'its mission' : 'their missions'}.${L_.info?.timing ? ' They wait for each other above their first lines, then fly both directions together.' : ''}${n > 1 ? land : ''}${inAir} The area must be clear.`;
 }
 const UP_TXT = { queued: 'waiting', mission: 'sending mission', readback: 'checking',
                  params: 'setting parameters', verified: '✓ verified', failed: '✗ failed' };

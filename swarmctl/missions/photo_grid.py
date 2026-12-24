@@ -9,6 +9,7 @@ class PhotoGrid(MissionType):
     hidden = True               # it is the Divided grid, Cross grid and Single drone buttons
 
     cross = Param(bool, False, help="Fly the area again at right angles")
+    passes = Param(str, "together", label="Directions", help="together = one drone per direction, timed to cross apart | each = every drone flies both")
     camera = Param(dict, None, help="Preset name, or sensor size, image size and focal length")
     altitude = Param(float, 60.0, unit="m", min=5, max=120, label="Height", help="Above the launch spot")
     front_overlap = Param(float, 80.0, unit="%", min=0, max=95)
@@ -28,6 +29,8 @@ class PhotoGrid(MissionType):
         super().__init__(**values)
         if self.trigger not in ("distance", "time", "off"):
             raise ValueError("Photos by must be distance, time or off")
+        if self.passes not in ("together", "each"):
+            raise ValueError("Directions must be together or each")
         if self.gimbal is not None and self.gimbal != int(self.gimbal):
             raise ValueError("Gimbal angle must be a whole number of degrees")
 

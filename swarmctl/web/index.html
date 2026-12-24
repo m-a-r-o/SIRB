@@ -127,7 +127,7 @@
             <svg viewBox="0 0 100 74" aria-hidden="true"><path class="ar" d="M8 8H92V66H8Z"/><path class="cut" d="M50 8V66"/>
               <path class="a" d="M16 60V15H26V60H36V15H44V60"/><path class="b" d="M57 60V15H66V60H76V15H85V60"/>
               <circle class="a" cx="16" cy="60" r="3.4"/><circle class="b" cx="57" cy="60" r="3.4"/></svg><b>Divided grid</b></button>
-          <button class="ptype" data-type="cross" data-tip="Cross grid|The same area flown twice, the second time at right angles. Better for buildings and 3D models. Takes about twice as long.">
+          <button class="ptype" data-type="cross" data-tip="Cross grid|The same area flown twice, the second time at right angles. Two or more drones fly both directions at once, timed to cross apart. Better for buildings and 3D models.">
             <svg viewBox="0 0 100 74" aria-hidden="true"><path class="ar" d="M8 8H92V66H8Z"/>
               <path class="a" d="M18 62V12H34V62H50V12H66V62H82V12"/><path class="b" d="M88 18H12V32H88V46H12V60H88"/>
               <circle class="a" cx="18" cy="62" r="3.4"/></svg><b>Cross grid</b></button>
@@ -223,6 +223,7 @@
             <div class="pgrid">
               <label>Speed (m/s) <input data-g="speed" type="number" min="1" max="20" step="any"></label>
               <label data-tip="Grid angle|Direction of the lines from north. Blank = along the longest edge.">Grid angle (°) <input data-g="heading" type="number" step="any" placeholder="auto"></label>
+              <label class="wide" id="gridPasses" data-tip="Directions|Together: drones work in pairs, one per direction, over the same ground. SIRB times them so they reach each crossing at different moments. One after the other: every drone flies both directions of its own part.">Directions <select data-g="passes"><option value="together">Together, timed</option><option value="each">One after the other</option></select></label>
               <label class="wide" data-tip="Photos by|Distance: even spacing at any speed. Time: for cameras triggered on a timer. Off: fly the lines without photos. Photos run on the survey lines only, never on turns or on the way home.">Photos by <select data-g="trigger"><option value="distance">Distance</option><option value="time">Time</option><option value="off">Off</option></select></label>
             </div>
             <details id="gridMore"><summary>Advanced <span class="muted" id="gridMoreSum"></span></summary>
