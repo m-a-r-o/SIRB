@@ -95,6 +95,7 @@ class FakeCopter:
         self.mission = {0: [], 1: []}           # mission_type -> items
         self.seq = 0
         self.mission_running = False
+        self.auto_paused = False                # DO_PAUSE_CONTINUE: standing still in AUTO
         self.rtl_phase = None
         self.fence_was_breached = False         # ArduPilot acts only on a NEW breach
         self.recovery_until = 0.0               # manual-recovery window after a mode change
@@ -320,6 +321,12 @@ class FakeCopter:
             if m.param2 > 0:
                 self.speed = m.param2
             self.ack(link, c, 0)
+        elif c == mavlink.MAV_CMD_DO_PAUSE_CONTINUE:      # stop in place, or carry on, without leaving AUTO
+            ok = self.mode == AUTO and self.mission_running and (
+                m.param1 == 1 or (self.seq < len(self.mission[0]) and self.mission[0][self.seq].command == 16))
+            if ok:
+                self.auto_paused = m.param1 == 0
+            self.ack(link, c, 0 if ok else 4)
         elif c == mavlink.MAV_CMD_MISSION_START:
             ok = self.mode == AUTO and self.armed and len(self.mission[0]) > 1
             if ok and not self.mission_running:      # as ArduCopter: a mission that is already running carries on
@@ -356,6 +363,7 @@ class FakeCopter:
             return False
         prev = self.mode
         self.mode = mode
+        self.auto_paused = self.auto_paused and mode == prev
         if self.fence_was_breached and mode != prev:
             # as ArduCopter: a mode change during a breach starts a manual recovery; the fence
             # only acts again on a new breach (after coming back inside), never repeatedly
@@ -573,6 +581,8 @@ class FakeCopter:
 
     def auto_step(self, dt):
         items = self.mission[0]
+        if self.auto_paused:
+            return
         if self.seq == 0:
             self.load(1)
         if self.seq >= len(items):

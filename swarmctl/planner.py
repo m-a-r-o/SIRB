@@ -380,10 +380,15 @@ def path_of(mission: list[MissionItem], home: tuple[float, float]) -> list[tuple
             lat, lon = (it.lat, it.lon) if it.lat or it.lon else pts[-1][:2]
             pts.append((lat, lon, pts[-1][2]))
             pts.append((lat, lon, 0.0))
-        elif it.command == NAV_RTL:
+        elif it.command == NAV_RTL and it.kind != "start_rtl":      # that one is only flown if the start never comes
             pts.append((home[0], home[1], pts[-1][2]))
             pts.append((home[0], home[1], 0.0))
     return pts
+
+
+def landing_time(height: float) -> float:
+    """Seconds from a height to the ground: ArduCopter slows down for the last 10 m."""
+    return max(0.0, height - 10) / 1.5 + min(height, 10) / 0.5
 
 
 LAUNCH_DEFAULTS = {

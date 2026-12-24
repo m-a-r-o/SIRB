@@ -538,8 +538,9 @@ class Core:
                         ws.remove(f)
         return None
 
-    async def set_current(self, sysid: int, seq: int, timeout: float = 4.0) -> bool:
-        """Jump the drone's mission to item `seq` and confirm it from MISSION_CURRENT."""
+    async def set_current(self, sysid: int, seq: int, timeout: float = 4.0, passing: int = 0) -> bool:
+        """Jump the drone's mission to item `seq` and confirm it from MISSION_CURRENT. `passing`: it may already
+        be up to this many items further on by the time it reports, when `seq` is done at once."""
         v = self.vehicles[sysid]
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -547,7 +548,7 @@ class Core:
             self.send(sysid, mavlink.MAVLink_mission_set_current_message(sysid, 1, seq))
             for _ in range(10):
                 await asyncio.sleep(0.1)
-                if v.mission_seq == seq:
+                if seq <= v.mission_seq <= seq + passing:
                     return True
         return False
 

@@ -21,6 +21,7 @@ from shapely.ops import unary_union
 from . import camera as cam_
 from . import commands as cmds
 from . import planner as P
+from . import timing
 from .geo import LocalFrame
 
 TAIL = 0.3              # flown past the last photo, in photo spacings: ArduPilot's photos come slightly late
@@ -28,6 +29,7 @@ CLIMB_MPS, ACCEL = 2.5, 2.5
 DEFAULT_BATTERY_MIN = 20.0
 USABLE_BATTERY = 0.8    # plan to land with a fifth left
 MAX_ITEMS = 700         # what a common flight controller stores
+START_HOLD_S = 900      # how long a drone of a timed cross grid waits for the others before it goes home
 WHEN = ("start", "line_start", "line_end", "end")
 
 
@@ -240,7 +242,6 @@ def plan_photo_layer(*, mission, kind: str, area, nofly, drones: list[P.DroneInf
     ctx, area_r = g["ctx"], g["area_r"]
     ordered = sorted(drones, key=lambda d: ctx._to_rot(d.home)[0])
     xs = sorted({s.x for s in g["segs"]})
-    ends = share_lines(area_r, xs, [max(d.weight, 0.05) for d in ordered])
 
     commands = list(v.get("commands") or [])
     for c in commands:
@@ -254,32 +255,32 @@ def plan_photo_layer(*, mission, kind: str, area, nofly, drones: list[P.DroneInf
     L = P.Layer(id=uuid.uuid4().hex[:8], name=name or (mission.title(kind, drones)), kind=kind,
                 mission_type=mission.name, params=v, area=area, nofly=nofly, drones=[d.sysid for d in ordered],
                 heading=heading)
-    alt, speed = v["altitude"], v["speed"]
+    speed = v["speed"]
+    together, why_not = None, ""
+    if g["cross"] and len(ordered) > 1 and v.get("passes") == "together":
+        together, why_not = plan_together(g, ordered, v, step, commands)
+    if together:
+        ends = together["ends"]
+    else:
+        ends = share_lines(area_r, xs, [max(d.weight, 0.05) for d in ordered])
     total_photos, planned = 0, []
     miny, maxy = area_r.bounds[1] - 1, area_r.bounds[3] + 1
     for k, d in enumerate(ordered):
-        first, last = k == 0, k == len(ordered) - 1
-        x0, x1 = ends[k], ends[k + 1]
+        u = together["cell_of"][d.sysid] if together else k
+        first, last = u == 0, u == len(ends) - 2
+        x0, x1 = ends[u], ends[u + 1]
         mine = [s for s in g["segs"] if (first or s.x > x0) and (last or s.x <= x1)]
         cell = area_r.difference(unary_union(g["nofly_r"])).intersection(box(x0, miny, x1, maxy)) \
             if g["nofly_r"] else area_r.intersection(box(x0, miny, x1, maxy))
-        # 1st pass, then the crossing pass from wherever the first one ends
-        lines = []
-        home = ctx._to_rot(d.home)
-        for s, up in fly_order(mine, home):
-            lines.append(_ends(s, up, step, lambda p: ctx._from_rot(p)) + (0,))
-        if g["cross"]:
-            c2 = g["cross"]
-            # turned 90 degrees more, this drone's strip (x0..x1) lies along the crossing lines
-            cell2 = []
-            for s in c2["segs"]:
-                part = clip_to_cell(s, x0, x1, step, first, last)
-                if part:
-                    cell2.append(part)
-            cur = c2["ctx"]._to_rot(lines[-1][1]) if lines else c2["ctx"]._to_rot(d.home)
-            for s, up in fly_order(cell2, cur):
-                lines.append(_ends(s, up, step, lambda p: c2["ctx"]._from_rot(p)) + (1,))
-        items, photos = _build(lines, d, ctx, v, step, n, at)
+        timed = together["drones"][d.sysid] if together else None
+        if timed:
+            lines = timed["lines"]
+        else:                                # 1st pass, then the crossing pass from wherever the first one ends
+            lines = _fly(g, mine, ctx._to_rot(d.home), step, 0)
+            if g["cross"]:
+                c2 = g["cross"]["ctx"]
+                lines += _fly(g["cross"], _crossing(g, x0, x1, step, first, last), c2._to_rot(lines[-1][1] if lines else d.home), step, 1)
+        items, photos = _build(lines, d, ctx, v, step, n, at, timed and timed["speeds"])
         L.missions[d.sysid] = items
         L.cells[d.sysid] = P._rings_ll(cell, frame, heading)
         path = P.path_of(items, d.home)
@@ -287,6 +288,8 @@ def plan_photo_layer(*, mission, kind: str, area, nofly, drones: list[P.DroneInf
         L.fences[d.sysid] = P._fence_for(cell_xy, [p[:2] for p in path], frame, g["nofly_raw"])
         waits = sum(i.p1 for i in items if i.command == 93 and i.p1 > 0)
         secs, metres = flight_time(path, speed, waits)
+        if timed:
+            secs = timed["before"] + timed["flight"] + P.landing_time(d.transit_alt or v["altitude"])
         nb = batteries(secs, d.profile, v["battery_min"])
         L.stats[d.sysid] = {"lanes": len(lines), "length_m": round(metres), "est_time_s": round(secs),
                             "photos": photos, "batteries": nb}
@@ -299,7 +302,95 @@ def plan_photo_layer(*, mission, kind: str, area, nofly, drones: list[P.DroneInf
               "photos": total_photos, "batteries": sum(b for _, b in planned), "area_m2": round(g["area_m2"]),
               "usable_m2": round(g["usable_m2"]), "passes": 2 if g["cross"] else 1, "photo_step": step}
     L.warnings += grid_warnings(v, n, [d.sysid for d, b in planned if b > 1])
+    if together:
+        L.info["timing"] = together["info"]
+        if together["info"]["gap_m"] < timing.gaps(speed)[-1] - 0.5:
+            L.warnings.append(f"The crossings are timed only {together['info']['gap_m']:.0f} m apart")
+    elif why_not:
+        L.warnings.append(f"The two directions are not flown together: {why_not}. Each drone flies both")
     return L
+
+
+def _crossing(g, x0, x1, step, first, last) -> list[Seg]:
+    """The crossing lines inside one strip: turned 90 degrees more, the strip x0..x1 lies along them."""
+    parts = (clip_to_cell(s, x0, x1, step, first, last) for s in g["cross"]["segs"])
+    return [p for p in parts if p]
+
+
+def _fly(grid, segs, start, step, which: int) -> list[tuple]:
+    """Lines in flying order from `start` (in that grid's turned frame), as (start, end, length, photos, pass)."""
+    return [_ends(s, up, step, grid["ctx"]._from_rot) + (which,) for s, up in fly_order(segs, start)]
+
+
+def plan_together(g, ordered, v, step, commands) -> tuple[dict | None, str]:
+    """Cross grid with the two directions flown at the same time. Drones work in pairs, each pair in its own
+    strip: one flies the lines, the other the crossing lines, timed so they pass every crossing apart. With an
+    odd number the last drone flies both directions of a smaller strip.
+    Returns (plan, "") or (None, why it can't be done)."""
+    for c in commands:
+        cid = int(c.get("command") or 0)
+        if cid == 178:
+            return None, "a speed command would upset the timing"
+        if cid == 177 or (cmds.is_nav(cid) and cid != 93):
+            return None, f"{cmds.label(cid)} would upset the timing"
+        if cid == 93 and not float(c.get("p1") or 0) > 0:
+            return None, "a wait until a time of day would upset the timing"
+    waits = {w: sum(float(c.get("p1") or 0) for c in commands if c["when"] == w and int(c["command"]) == 93) for w in WHEN}
+    ctx, frame, alt, speed = g["ctx"], g["frame"], v["altitude"], v["speed"]
+    units = [ordered[i:i + 2] for i in range(0, len(ordered), 2)]
+    xs = sorted({s.x for s in g["segs"]})
+    ends = share_lines(g["area_r"], xs, [sum(max(d.weight, 0.05) for d in u) for u in units])
+    xy = lambda p, z: (*frame.to_xy(*p), z)
+    choices, kept, cell_of = {}, {}, {}
+    for k, unit in enumerate(units):
+        first, last = k == 0, k == len(units) - 1
+        mine = [s for s in g["segs"] if (first or s.x > ends[k]) and (last or s.x <= ends[k + 1])]
+        across = _crossing(g, ends[k], ends[k + 1], step, first, last)
+        for j, d in enumerate(unit):
+            jobs = [(g, mine, 0), (g["cross"], across, 1)]
+            jobs = jobs if len(unit) == 1 else [jobs[j]]
+            cell_of[d.sysid] = k
+            choices[d.sysid], kept[d.sysid] = [], []
+            transit = d.transit_alt or alt
+            grid, segs, _ = jobs[0]
+            if not segs:
+                return None, "the area is too small to share"
+            box_x, box_y = [s.x for s in segs], [y for s in segs for y in (s.y0, s.y1)]
+            for corner in ((x, y) for x in (min(box_x), max(box_x)) for y in (min(box_y), max(box_y))):
+                lines = _fly(grid, segs, corner, step, jobs[0][2])
+                for grid2, segs2, which in jobs[1:]:
+                    lines += _fly(grid2, segs2, grid2["ctx"]._to_rot(lines[-1][1]), step, which)
+                if any(lines == other for other in kept[d.sysid]):
+                    continue
+                blocks, prev = [], None
+                for i, (a, b, *_) in enumerate(lines):
+                    turn = [("to", xy(p, alt)) for p in ctx.route(prev, a)] if prev else []
+                    blocks.append(turn + [("to", xy(a, alt)), ("wait", waits["line_start"] + (waits["start"] if i == 0 else 0)),
+                                          ("to", xy(b, alt)), ("wait", waits["line_end"])])
+                    prev = b
+                blocks.append([("wait", waits["end"]), ("to", xy(prev, transit))]
+                              + [("to", xy(p, transit)) for p in [*ctx.route(prev, d.home), d.home]])
+                blocks = [[m for m in bl if m[1]] for bl in blocks]
+                there = [d.home, *ctx.route(d.home, lines[0][0]), lines[0][0]]
+                lead_in = sum(leg_time(math.dist(frame.to_xy(*p), frame.to_xy(*q)), speed) for p, q in zip(there, there[1:]))
+                choices[d.sysid].append(timing.Choice(xy(lines[0][0], transit), blocks, lead_in))
+                kept[d.sysid].append(lines)
+    got = timing.plan(choices, speed)
+    if got is None:
+        return None, "no timing keeps the drones apart in this area"
+    timed, _ = got
+    # they climb out one after another, then wait for each other above their first lines
+    order = [d.sysid for d in ordered]
+    alts = {d.sysid: d.transit_alt or alt for d in ordered}
+    off = P.launch_offsets(order, P.launch_options(None), speed, alts)
+    ready = {s: off[s] + alts[s] / CLIMB_MPS + choices[s][timed[s].choice].lead_in for s in order}
+    start = max(ready.values())
+    near, pair, _ = timing.closest({s: t.track for s, t in timed.items()})
+    return {"ends": ends, "cell_of": cell_of,
+            "drones": {s: {"lines": kept[s][t.choice], "speeds": t.speeds, "flight": t.track.duration,
+                           "before": start - off[s] + t.offset} for s, t in timed.items()},
+            "info": {"gap_m": round(min(near, 999.0), 1), "offsets": {str(s): round(t.offset, 1) for s, t in timed.items()},
+                     "duration_s": round(max(t.offset + t.track.duration for t in timed.values()))}}, ""
 
 
 def _ends(s: Seg, up: bool, step, ll):
@@ -315,7 +406,9 @@ def _ends(s: Seg, up: bool, step, ll):
     return ll(a), ll((s.x, end)), span, n
 
 
-def _build(lines, d: P.DroneInfo, ctx, v, step, n, at) -> tuple[list[P.MissionItem], int]:
+def _build(lines, d: P.DroneInfo, ctx, v, step, n, at, speeds=None) -> tuple[list[P.MissionItem], int]:
+    """The mission for these lines. `speeds` (timed flights only) gives one for each line and one for the way
+    home; the drone then waits above its first line until SIRB starts everybody together (see crossgrid.py)."""
     mi = P.items
     alt, transit = v["altitude"], d.transit_alt or v["altitude"]
     out = [mi.takeoff(transit), mi.speed(v["speed"])]
@@ -336,7 +429,18 @@ def _build(lines, d: P.DroneInfo, ctx, v, step, n, at) -> tuple[list[P.MissionIt
     if v["gimbal"] is not None:
         out.append(P.MissionItem(1000, p1=v["gimbal"], frame=P.FRAME_MISSION, kind="gimbal"))
     photos, prev = 0, None
+    now = v["speed"]
+    if speeds:
+        if speeds[0] != now:
+            out.append(mi.speed(speeds[0]))
+            now = speeds[0]
+        # never started: it flies home by itself. The start skips over that item
+        out.append(P.MissionItem(P.NAV_LOITER_TIME, *lines[0][0], transit, p1=START_HOLD_S, kind="start_hold"))
+        out.append(P.MissionItem(P.NAV_RTL, kind="start_rtl"))
     for i, (a, b, _, count, _p) in enumerate(lines):
+        if speeds and speeds[i] != now:
+            out.append(mi.speed(speeds[i]))
+            now = speeds[i]
         if prev is not None:
             for p in ctx.route(prev, a):
                 out.append(mi.waypoint(p, alt, kind="connector"))
@@ -348,7 +452,7 @@ def _build(lines, d: P.DroneInfo, ctx, v, step, n, at) -> tuple[list[P.MissionIt
         if v["trigger"] == "distance":
             out.append(mi.camera_trigger(step))
         elif v["trigger"] == "time":
-            out.append(P.MissionItem(2000, p2=round(step / v["speed"], 3), frame=P.FRAME_MISSION, kind="camera"))
+            out.append(P.MissionItem(2000, p2=round(step / now, 3), frame=P.FRAME_MISSION, kind="camera"))
         out.append(mi.waypoint(b, alt, lane=i, kind="lane"))
         if v["trigger"] == "distance":
             out.append(mi.camera_trigger(0))
@@ -364,6 +468,8 @@ def _build(lines, d: P.DroneInfo, ctx, v, step, n, at) -> tuple[list[P.MissionIt
         it.p1 = first_of[line] + 1           # mission item numbers start at 1 (0 is home)
     if out[-1].command in (P.NAV_RTL, P.NAV_LAND):
         return out, photos                   # the last command already ends the flight
+    if speeds and speeds[-1] != now:
+        out.append(mi.speed(speeds[-1]))
     out.append(mi.waypoint(prev, transit, kind="transit"))
     for p in ctx.route(prev, d.home):
         out.append(mi.waypoint(p, transit, kind="transit"))

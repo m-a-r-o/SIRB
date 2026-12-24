@@ -13,7 +13,8 @@ from shapely.geometry import Polygon
 
 from . import commands as cmds, photos
 from . import planner as P
-from .geo import distance_m
+from .crossgrid import CrossGrid
+from .geo import distance_m, nearest_on_path
 from .missions import REGISTRY
 import time
 
@@ -78,6 +79,7 @@ class TaskEngine:
         self.transit_base, self.transit_step, self.transit_levels = transit_base, transit_step, transit_levels
         self.layers: dict[str, P.Layer] = {}
         self.flyers: dict[str, object] = {}     # mission type -> what flies it, when it isn't one mission per drone (route.py)
+        self.cross = CrossGrid(core, self)      # keeps the drones of a timed cross grid in step
         self.version = 0
         for d in core._load_json("plans.json", []):
             try:
@@ -94,6 +96,7 @@ class TaskEngine:
 
     async def start(self):
         self.core._tasks.append(asyncio.create_task(self._loop()))
+        self.core._tasks.append(asyncio.create_task(self.cross.loop()))
 
     # ------------------------------------------------------------- storage
     def _changed(self):
@@ -214,6 +217,8 @@ class TaskEngine:
                 if not home:
                     raise ValueError(f"Missing reference position for drone {s} in {L.name}")
                 paths[s] = P.path_of(items, home)
+            if L.info.get("timing"):           # timed to pass each other; checked in time when it is planned
+                together.append(set(L.drones))
         new.warnings = [w for w in new.warnings if "come within" not in w and "overlap" not in w]
         speed = float(new.params.get("speed") or 5)
         opts = new.launch or P.launch_options(None)
@@ -221,12 +226,28 @@ class TaskEngine:
         new.warnings += [w for w in P.separation_check(paths, speed=speed, starts=starts,
                                                        landing_queued=opts["landing"] != "finish", together=together)
                          if any(f" {s} " in f" {w.replace(',', ' ')} " for s in new.drones)]
+        if new.info.get("timing"):
+            new.warnings += self._way_out(new, paths, speed, starts)
         a = Polygon(new.area)
         for L in self.layers.values():
             if L.id != new.id and L.status in ACTIVE and len(L.area) >= 3 and a.intersects(Polygon(L.area)):
                 alt_a, alt_b = float(new.params.get("altitude") or 0), float(L.params.get("altitude") or 0)
                 if abs(alt_a - alt_b) < 10:
                     new.warnings.append(f"Area overlaps '{L.name}' at a similar altitude")
+
+    def _way_out(self, L, paths, speed, starts) -> list[str]:
+        """A timed cross grid from take-off until everybody waits above its first line."""
+        out = {}
+        for s, items in L.missions.items():
+            n = next(k for k, it in enumerate(items) if it.kind == "start_hold")
+            out[s] = P.path_of(items[:n], paths[s][0][:2])
+        warn = P.separation_check(out, speed=speed, starts=starts)
+        for s, wait in ((s, p[-1]) for s, p in out.items()):
+            for o, p in out.items():
+                if o != s and any(abs(q[2] - wait[2]) < 4 for q in p[1:]) and \
+                        nearest_on_path(p, *wait[:2])[0] < 10:
+                    warn.append(f"Drones {o} and {s} come within 10 m on the way to the start")
+        return warn
 
     def delete(self, layer_id: str):
         L = self.layers.get(layer_id)
@@ -596,14 +617,14 @@ class TaskEngine:
         prev = v.task_state
         if v.airborne:
             v.took_off = True
-        if prev in ("taking_off", "executing", "returning", "landing", "holding to land") and v.flight_state == "Grounded":
+        if prev in ("taking_off", "waiting for the others", "executing", "returning", "landing", "holding to land") and v.flight_state == "Grounded":
             if not v.took_off:
                 v.excluded = v.excluded or "disarmed before take-off"
                 return "excluded"
             return "landed"
         if prev == "landed":
             return "landed"
-        if v.mode == AUTO and prev in ("taking_off", "executing", "returning", "landing", "holding to land", "paused"):
+        if v.mode == AUTO and prev in ("taking_off", "waiting for the others", "executing", "returning", "landing", "holding to land", "paused"):
             items = L.missions.get(s, [])
             seq = v.mission_seq
             if 1 <= seq <= len(items):
@@ -611,6 +632,10 @@ class TaskEngine:
                 last_lane = max((n for n, i in enumerate(items, 1) if i.lane is not None), default=0)
                 if it.kind == "takeoff" or (seq == 2 and it.kind == "speed"):
                     return "taking_off"
+                if it.kind == "start_hold":
+                    return "waiting for the others"
+                if it.kind == "start_rtl":
+                    return "returning"
                 if it.kind == "land":
                     return "landing"
                 if it.kind == "land_hold":

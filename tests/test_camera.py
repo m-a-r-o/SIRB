@@ -209,7 +209,12 @@ def test_photos_only_on_the_lines():
         for m in L.missions.values():
             on = False
             prev = None
+            speed = 5
             for it in m:
+                if it.command == 178:
+                    speed = it.p2
+                if it.command == 2000:     # 20 m apart at whatever speed this line is timed for
+                    assert it.p2 * speed == pytest.approx(20, rel=0.002)
                 if it.command == start and (it.p1 if start == 206 else it.p2) > 0:
                     assert prev.kind == "lane" and not on
                     on = True
@@ -221,8 +226,6 @@ def test_photos_only_on_the_lines():
                     prev_wp = it
                 prev = it
             assert not on
-            if trigger == "time":        # 20 m at 5 m/s
-                assert {it.p2 for it in m if it.command == 2000} == {4}
 
 
 def test_batteries_and_too_few_lines():
