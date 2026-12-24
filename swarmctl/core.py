@@ -176,6 +176,12 @@ class Core:
         self.groups = {g: ids for g, ids in self.groups.items() if ids}
         self.save_registry()
 
+    def only_local(self, sysid: int) -> bool:
+        """Was this drone heard only from programs on this computer, as simulated drones are?
+        Also true if it was not heard at all."""
+        return all(isinstance(rem, tuple) and str(rem[0]).startswith("127.")
+                   for _, rem, _ in self.routes.get(sysid, {}).values())
+
     def scope_ids(self, scope: dict | None) -> list[int]:
         """scope: {"type": "fleet"} | {"type": "group", "name": ..} | {"type": "drones", "ids": [..]}"""
         scope = scope or {"type": "fleet"}

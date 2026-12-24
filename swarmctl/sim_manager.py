@@ -23,6 +23,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from .sim_process import KillWithUs, end_leftovers
 from .simulator import run as run_fast
 
 SITL_PARAMS = Path(__file__).parent / "sitl" / "copter.parm"
@@ -98,6 +99,11 @@ class SimManager:
         self.procs: list[subprocess.Popen] = []
         self.download = {"active": False, "done": 0, "total": 0, "error": ""}
         self.started_at = 0.0
+        self._clean = None                  # see connect()
+        self._own_links: list[str] = []     # links opened for the simulation, closed with it
+        self._lock = asyncio.Lock()         # one start, stop or reset at a time
+        self._swept = False
+        self._job = KillWithUs()
         atexit.register(self._kill_procs)
 
     # ------------------------------------------------------------- settings
@@ -140,6 +146,8 @@ class SimManager:
                     await self.core.open_link(l)
                 except OSError:
                     continue
+                if name != "WiFi":
+                    self._own_links.append(name)
                 ports = [l.transport.get_extra_info("sockname")[1]]
                 l.port = ports[0]
                 if port != 14550:
@@ -148,8 +156,8 @@ class SimManager:
         if dual:
             second = ports[0] + 1
             if second not in ports:
-                l = self.core.add_udp(second, name="Sim link 2")
-                await l.open()
+                await self.core.open_link(self.core.add_udp(second, name="Sim link 2"))
+                self._own_links.append("Sim link 2")
             return [ports[0], second]
         return [ports[0]]
 
@@ -157,8 +165,12 @@ class SimManager:
         live = [s for s, v in self.core.vehicles.items() if v.connected]
         return (max(live) + 1) if live else 1
 
-    async def start(self, engine: str, count: int, groups: int = 1, speedup: float = 1.0,
-                    lat: float = -35.3632, lon: float = 149.1652, dual: bool = False, homes=None) -> dict:
+    async def start(self, *args, **kw) -> dict:
+        async with self._lock:
+            return await self._start(*args, **kw)
+
+    async def _start(self, engine: str, count: int, groups: int = 1, speedup: float = 1.0,
+                     lat: float = -35.3632, lon: float = 149.1652, dual: bool = False, homes=None) -> dict:
         if self.engine:
             raise ValueError("A simulation is already running. Stop it first.")
         count = int(count)
@@ -176,6 +188,8 @@ class SimManager:
                     if math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 111320 * math.cos(math.radians(a[0]))) < 2.0:
                         raise ValueError("Two launch spots are closer than 2 m")
             lat, lon = homes[0]
+        if not self._swept:                 # before numbering: leftovers would push the new drones to higher IDs
+            await self._sweep()
         first = self._first_sysid()
         if first + count - 1 > 250:
             raise ValueError("Not enough free system IDs")
@@ -192,16 +206,29 @@ class SimManager:
             binary = self.sitl_binary()
             if not binary:
                 raise ValueError("No ArduCopter SITL found. Set its location or download it in the Simulate tab.")
-            self._spawn_sitl(binary, count, first, speedup, lat, lon, ports[0], homes)
+            try:
+                self._spawn_sitl(binary, count, first, speedup, lat, lon, ports[0], homes)
+            except Exception:               # some may have started: never leave them flying around
+                await self._stop()
+                raise
         else:
             raise ValueError(f"Unknown simulator {engine}")
         self.engine, self.count, self.groups = engine, count, groups
+        self.settings["sim_ids"] = self.sysids      # still there at the next launch if SIRB is closed abruptly
+        self._save()
         self.started_at = time.monotonic()
         self.run_id = run = object()         # a late task from an earlier run must not touch this one
         asyncio.ensure_future(self._assign_groups(run))
         self.core.event("info", f"Simulation started: {count} {'ArduPilot SITL' if engine == 'sitl' else 'fast'} drone(s), "
                                 f"{groups} swarm(s), {speedup:g}× speed")
         return self.status()
+
+    def _clear_memory(self, eeprom: Path):
+        """Parameters, missions and fences of an earlier run. Kept, they would block or misdirect the next one."""
+        try:
+            eeprom.unlink(missing_ok=True)
+        except OSError as e:
+            self.core.event("warn", f"Could not clear {eeprom}: {e}")
 
     def _spawn_sitl(self, binary: Path, count: int, first: int, speedup: float, lat: float, lon: float, port: int,
                     homes=None):
@@ -219,6 +246,7 @@ class SimManager:
                 hlon = lon + math.degrees(east / (EARTH_R * math.cos(math.radians(lat))))
             wd = base / f"drone{sysid}"
             wd.mkdir(parents=True, exist_ok=True)
+            self._clear_memory(wd / "eeprom.bin")
             extra = wd / "swarm.parm"
             extra.write_text(f"SYSID_THISMAV {sysid}\nSIM_SPEEDUP {speedup:g}\n")
             cmd = [str(binary), "--model", "+", "--speedup", f"{speedup:g}", "--instance", str(sysid - 1),
@@ -227,6 +255,7 @@ class SimManager:
             child = subprocess.Popen(cmd, cwd=wd, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, creationflags=flags)
             self.procs.append(child)
+            self._job.add(child)
             threading.Thread(target=_capture_sitl_log, args=(child.stdout, wd / "sitl.log"),
                              daemon=True).start()
 
@@ -290,7 +319,76 @@ class SimManager:
                 p.kill()
         self.procs = []
 
+    # ------------------------------------------------------------- clearing up
+    def connect(self, routes, flight, behaviors, tasks):
+        """The parts that hold something about drones, cleared together with a simulated one."""
+        async def clean(ids, plans):
+            routes.forget(ids)
+            flight.forget(ids)
+            await behaviors.forget(ids)
+            tasks.forget(ids, plans)
+        self._clean = clean
+
+    async def _remove(self, ids, plans: bool = False):
+        """Forget drones everywhere: formations, moves, running plans, then the fleet itself.
+        With `plans`, delete the plans made for simulated drones too."""
+        ids = set(ids)
+        if self._clean:
+            try:
+                await self._clean(ids, plans)
+            except Exception as e:          # must not keep the drones on screen
+                self.core.event("error", f"Clearing the simulation: {type(e).__name__}: {e}")
+        if ids:
+            self.core.forget(sorted(ids))
+
+    async def sweep(self):
+        """At launch: end what an earlier SIRB that was closed abruptly left running."""
+        async with self._lock:
+            if not self._swept and not self.engine:
+                await self._sweep()
+
+    async def _sweep(self, plans: bool = False) -> set[int]:
+        found, problems = await asyncio.get_running_loop().run_in_executor(
+            None, end_leftovers, self.core.data_dir / "sitl", {p.pid for p in self.procs})
+        self._swept = not problems
+        for p in problems:
+            self.core.event("warn", p[:1].upper() + p[1:])
+        # a real drone may use the same number: only drop what was heard from this computer
+        ids = {s for s in found | set(self.settings.get("sim_ids") or []) if self.core.only_local(s)}
+        await self._remove(ids, plans)
+        if self.settings.pop("sim_ids", None):
+            self._save()
+        if found:
+            self.core.event("info", f"Ended {len(found)} simulated drone(s) left running from an earlier session")
+        return ids
+
+    async def reset(self) -> dict:
+        """Back to a clean slate: no simulated drones, nor their plans, groups, formations or autopilot
+        memory. Real drones are not touched."""
+        async with self._lock:
+            before = set(self.sysids)
+            await self._stop(plans=True)
+            before |= await self._sweep(plans=True)
+            # simulated drones that are long gone, e.g. a simulator outside SIRB that was closed
+            gone = {s for s, v in self.core.vehicles.items() if not v.connected and self.core.routes.get(s)
+                    and self.core.only_local(s)}
+            await self._remove(gone, plans=True)
+            for f in (self.core.data_dir / "sitl").glob("drone*/eeprom.bin"):
+                self._clear_memory(f)
+            outside = sorted(s for s in self.core.vehicles if self.core.routes.get(s) and self.core.only_local(s))
+            if outside:
+                self.core.event("warn", f"Drone(s) {', '.join(map(str, outside))} come from another program on this "
+                                        "computer (another simulator or Mission Planner). Close it to remove them")
+            self.core.event("info", "Simulation reset")
+            return dict(self.status(), removed=sorted(before | gone), outside=outside)
+
     async def stop(self) -> dict:
+        async with self._lock:
+            return await self._stop()
+
+    async def _stop(self, plans: bool = False) -> dict:
+        ids = list(self.sysids)
+        await self._remove(ids, plans)      # first, while formations can still put the speeds back
         if self.task:
             self.task.cancel()
             try:
@@ -299,10 +397,15 @@ class SimManager:
                 pass
             self.task = None
         await asyncio.get_running_loop().run_in_executor(None, self._kill_procs)
-        if self.sysids:
-            self.core.forget(self.sysids)
-            self.core.event("info", f"Simulation stopped, {len(self.sysids)} simulated drone(s) removed")
+        if ids:
+            self.core.forget(ids)           # again: some may have been heard while stopping
+            self.core.event("info", f"Simulation stopped, {len(ids)} simulated drone(s) removed")
+        for name in self._own_links:
+            self.core.remove_link(name)
+        self._own_links = []
         self.engine, self.count, self.sysids, self.run_id = None, 0, [], None
+        if self.settings.pop("sim_ids", None):
+            self._save()
         return self.status()
 
     # ------------------------------------------------------------- download
